@@ -214,6 +214,18 @@ def _tick_to_sec(tick: int, tpb: int, tempo_points: List[TempoPoint]) -> float:
     return tp.sec_at_tick + mido.tick2second(tick - tp.tick, tpb, tp.tempo_us)
 
 
+def _sec_to_tick(sec: float, tpb: int, tempo_points: List[TempoPoint]) -> int:
+    idx = 0
+    for i, tp in enumerate(tempo_points):
+        if tp.sec_at_tick <= sec:
+            idx = i
+        else:
+            break
+    tp = tempo_points[idx]
+    delta_sec = max(0.0, sec - tp.sec_at_tick)
+    return max(0, tp.tick + int(round(mido.second2tick(delta_sec, tpb, tp.tempo_us))))
+
+
 def _tick_to_meter(
     tick: int, tpb: int, sig_points: List[TimeSigPoint]
 ) -> Tuple[float, int, float, float]:
@@ -470,6 +482,106 @@ def apply_humanization_to_midi_bytes(
                 last_tick = tick_val
             rebuilt.append(mido.MetaMessage("end_of_track", time=0))
             mid.tracks[t_idx] = rebuilt
+
+    out = io.BytesIO()
+    mid.save(file=out)
+    return out.getvalue()
+
+
+def apply_full_edits_to_midi_bytes(
+    original_data: bytes,
+    edited_notes: List[Dict[str, object]],
+    pedal_segments: Optional[List[Dict[str, object]]] = None,
+    replace_pedals: bool = False,
+) -> bytes:
+    """Write manually edited notes (pitch, timing, duration, velocity, add/delete) back into MIDI."""
+    mid = mido.MidiFile(file=io.BytesIO(original_data))
+    if not mid.tracks:
+        mid.tracks.append(mido.MidiTrack())
+
+    tpb = max(1, mid.ticks_per_beat)
+    tempo_points, _ = _collect_meta_timelines(mid)
+    num_tracks = len(mid.tracks)
+
+    # Pick default note track (track with most notes or last track in Type 1)
+    default_track = num_tracks - 1 if num_tracks > 1 else 0
+    notes_by_track: Dict[int, List[Dict[str, object]]] = {}
+    for item in edited_notes:
+        t_idx = int(item.get("track", default_track))
+        if not (0 <= t_idx < num_tracks):
+            t_idx = default_track
+        notes_by_track.setdefault(t_idx, []).append(item)
+
+    target_pedal_track = (
+        max(notes_by_track, key=lambda idx: len(notes_by_track[idx]))
+        if notes_by_track
+        else default_track
+    )
+
+    for t_idx, track in enumerate(mid.tracks):
+        abs_events: List[Tuple[int, int, int, mido.Message]] = []
+        abs_tick = 0
+        order = 0
+        for msg in track:
+            abs_tick += msg.time
+            if msg.type in ("note_on", "note_off"):
+                continue
+            if replace_pedals and msg.type == "control_change" and msg.control == 64:
+                continue
+            if msg.type == "end_of_track":
+                continue
+            abs_events.append((abs_tick, 1, order, msg.copy(time=0)))
+            order += 1
+
+        for item in notes_by_track.get(t_idx, []):
+            pitch = max(0, min(127, int(round(float(item.get("pitch", 60))))))
+            vel = max(1, min(127, int(round(float(item.get("velocity", item.get("new_velocity", 80)))))))
+            ch = max(0, min(15, int(item.get("channel", 0))))
+            s_sec = max(0.0, float(item.get("start_sec", 0.0)))
+            e_sec = max(s_sec + 0.03, float(item.get("end_sec", s_sec + 0.25)))
+            s_tick = _sec_to_tick(s_sec, tpb, tempo_points)
+            e_tick = max(s_tick + 12, _sec_to_tick(e_sec, tpb, tempo_points))
+            # priority: note_off (0) before meta/CC (1) before note_on (2) at same tick
+            abs_events.append(
+                (s_tick, 2, order, mido.Message("note_on", note=pitch, velocity=vel, channel=ch, time=0))
+            )
+            order += 1
+            abs_events.append(
+                (e_tick, 0, order, mido.Message("note_off", note=pitch, velocity=0, channel=ch, time=0))
+            )
+            order += 1
+
+        if replace_pedals and t_idx == target_pedal_track and pedal_segments:
+            for seg in pedal_segments:
+                ch = max(0, min(15, int(seg.get("channel", 0))))
+                val = max(64, min(127, int(seg.get("value", 127))))
+                if "start_tick" in seg and "end_tick" in seg:
+                    p_start = max(0, int(seg["start_tick"]))
+                    p_end = max(p_start + 8, int(seg["end_tick"]))
+                else:
+                    p_start = _sec_to_tick(max(0.0, float(seg.get("start_sec", 0.0))), tpb, tempo_points)
+                    p_end = max(
+                        p_start + 8,
+                        _sec_to_tick(max(0.02, float(seg.get("end_sec", 0.5))), tpb, tempo_points),
+                    )
+                abs_events.append(
+                    (p_start, 1, order, mido.Message("control_change", control=64, value=val, channel=ch, time=0))
+                )
+                order += 1
+                abs_events.append(
+                    (p_end, 1, order, mido.Message("control_change", control=64, value=0, channel=ch, time=0))
+                )
+                order += 1
+
+        abs_events.sort(key=lambda ev: (ev[0], ev[1], ev[2]))
+        rebuilt = mido.MidiTrack()
+        last_tick = 0
+        for tick_val, _, _, msg in abs_events:
+            delta = max(0, tick_val - last_tick)
+            rebuilt.append(msg.copy(time=delta))
+            last_tick = tick_val
+        rebuilt.append(mido.MetaMessage("end_of_track", time=0))
+        mid.tracks[t_idx] = rebuilt
 
     out = io.BytesIO()
     mid.save(file=out)

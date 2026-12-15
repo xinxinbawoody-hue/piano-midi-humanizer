@@ -21,6 +21,7 @@ from humanizer.engine import HumanizeOptions, SectionDirective, humanize_notes
 from humanizer.midi_io import (
     NoteEvent,
     PedalSegment,
+    apply_full_edits_to_midi_bytes,
     apply_humanization_to_midi_bytes,
     parse_midi_bytes,
 )
@@ -356,6 +357,32 @@ class HumanizerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"渲染音频失败：{exc}"})
+            return
+
+        if parsed_url.path == "/api/commit_edits":
+            try:
+                payload = self._read_json_body()
+                midi_b64 = payload.get("midi_base64")
+                if not isinstance(midi_b64, str) or not midi_b64.strip():
+                    raise ValueError("缺少原 MIDI 数据")
+                raw_bytes = base64.b64decode(midi_b64)
+                notes = payload.get("notes") or []
+                pedals = payload.get("pedals") or []
+                replace_pedals = bool(payload.get("replace_pedals", True))
+                out_bytes = apply_full_edits_to_midi_bytes(
+                    raw_bytes,
+                    edited_notes=notes,
+                    pedal_segments=pedals,
+                    replace_pedals=replace_pedals,
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"humanized_midi_base64": base64.b64encode(out_bytes).decode("ascii")},
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"写回编辑失败：{exc}"})
             return
 
         if parsed_url.path != "/api/humanize":

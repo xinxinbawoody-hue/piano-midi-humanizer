@@ -8,6 +8,7 @@ from .midi_io import (
     parse_midi_bytes,
     apply_velocities_to_midi_bytes,
     apply_humanization_to_midi_bytes,
+    apply_full_edits_to_midi_bytes,
 )
 from .engine import HumanizeOptions, HumanizeResult, humanize_notes
 from .pedal import PedalGenerationResult, generate_auto_pedal
@@ -24,6 +25,7 @@ __all__ = [
     "parse_midi_bytes",
     "apply_velocities_to_midi_bytes",
     "apply_humanization_to_midi_bytes",
+    "apply_full_edits_to_midi_bytes",
     "HumanizeOptions",
     "HumanizeResult",
     "humanize_notes",

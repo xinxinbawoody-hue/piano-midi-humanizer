@@ -255,7 +255,34 @@
               <button id="btnResetZoom" class="btn btn-ghost btn-sm" type="button">重置缩放</button>
             </div>
           </div>
-          <div id="hoverInfo" class="hover-info" style="margin-bottom: 8px;">提示：空格键暂停/继续，Ctrl + 滚轮横向缩放，点击卷帘窗或拖动上方进度条可跳转播放位置</div>
+          <div id="hoverInfo" class="hover-info" style="margin-bottom: 8px;">提示：空格键暂停/继续 · Ctrl+滚轮缩放 · 在力度区拖动可手绘力度 · 拖动音符可改音高/位置/长短 · 双击空白加音符</div>
+          <div id="noteInspector" class="note-inspector hidden">
+            <span id="inspectorEmpty" class="inspector-hint">未选中音符（点击音符可选中精修，按 Delete 删除，Ctrl+Z 撤销）</span>
+            <div id="inspectorControls" class="inspector-controls hidden">
+              <span id="inspNoteTitle" class="pill" style="color: var(--accent); font-weight: 700;">C4</span>
+              <div class="nudge-group">
+                <button type="button" class="btn btn-ghost btn-xs" data-pitch-delta="-12">-8度</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-pitch-delta="-1">-1半音</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-pitch-delta="1">+1半音</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-pitch-delta="12">+8度</button>
+              </div>
+              <label class="insp-field">
+                <span>力度</span>
+                <input id="inpNoteVel" type="number" min="1" max="127" step="1" />
+              </label>
+              <label class="insp-field">
+                <span>起音(秒)</span>
+                <input id="inpNoteStart" type="number" min="0" step="0.02" />
+              </label>
+              <label class="insp-field">
+                <span>时值(秒)</span>
+                <input id="inpNoteDur" type="number" min="0.04" step="0.02" />
+              </label>
+              <button id="btnPreviewSingleNote" class="btn btn-secondary btn-xs" type="button">🔊 试听</button>
+              <button id="btnDeleteNote" class="btn btn-ghost btn-xs" type="button" style="color: var(--danger);">🗑 删除</button>
+            </div>
+            <button id="btnUndoEdit" class="btn btn-ghost btn-xs" type="button" disabled>↶ 撤销 (Ctrl+Z)</button>
+          </div>
           <div id="canvasEmpty" class="canvas-empty">
             <div class="empty-art">🎵</div>
             <p>还没有载入 MIDI 文件</p>

@@ -24,6 +24,7 @@ from app import create_server
 from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
 from humanizer.engine import HumanizeOptions, humanize_notes
 from humanizer.midi_io import (
+    apply_full_edits_to_midi_bytes,
     apply_humanization_to_midi_bytes,
     apply_velocities_to_midi_bytes,
     parse_midi_bytes,
@@ -333,6 +334,44 @@ class TestAutoPedalAndSf2(unittest.TestCase):
 
             self.assertGreater(frames_with_pedal, frames_no_pedal)
 
+    def test_full_manual_note_and_velocity_writeback(self) -> None:
+        raw = create_sample_pop_piano_midi(flat_velocity=90, include_pedal=False)
+        parsed = parse_midi_bytes(raw)
+        orig_count = len(parsed.notes)
+
+        edited = [n.to_dict() for n in parsed.notes]
+        # Delete the last note, tweak first note's pitch/velocity/duration, and add a new note
+        edited.pop()
+        edited[0]["pitch"] = 81
+        edited[0]["velocity"] = 115
+        edited[0]["end_sec"] = edited[0]["start_sec"] + 1.25
+        edited.append(
+            {
+                "track": 1,
+                "channel": 0,
+                "pitch": 84,
+                "velocity": 102,
+                "start_sec": 1.0,
+                "end_sec": 1.5,
+            }
+        )
+
+        ped_seg = generate_auto_pedal(
+            parsed.notes, parsed.ticks_per_beat, parsed.bpm, "pop_ballad", [], "replace"
+        ).segments
+        out_bytes = apply_full_edits_to_midi_bytes(
+            raw,
+            edited_notes=edited,
+            pedal_segments=[s.to_dict() for s in ped_seg],
+            replace_pedals=True,
+        )
+        re_parsed = parse_midi_bytes(out_bytes)
+        self.assertEqual(len(re_parsed.notes), orig_count)
+        self.assertAlmostEqual(re_parsed.bpm, 76.0, places=1)
+        self.assertEqual(len(re_parsed.pedals), len(ped_seg))
+        self.assertTrue(any(n.pitch == 81 and n.velocity == 115 for n in re_parsed.notes))
+        self.assertTrue(any(n.pitch == 84 and n.velocity == 102 for n in re_parsed.notes))
+
 
 class TestWebServerAndCli(unittest.TestCase):
     def test_http_endpoints_end_to_end(self) -> None:
@@ -403,6 +442,30 @@ class TestWebServerAndCli(unittest.TestCase):
                 self.assertEqual(r_render.status_code, 200)
                 self.assertEqual(r_render.headers.get("Content-Type"), "audio/wav")
                 self.assertTrue(r_render.content.startswith(b"RIFF"))
+
+            r_commit = requests.post(
+                f"{base}/api/commit_edits",
+                json={
+                    "midi_base64": sample_data["original_midi_base64"],
+                    "notes": [
+                        {
+                            "track": n["track"],
+                            "channel": n["channel"],
+                            "pitch": n["pitch"] + (2 if i == 0 else 0),
+                            "velocity": 108 if i == 0 else n["new_velocity"],
+                            "start_sec": n["start_sec"],
+                            "end_sec": n["end_sec"],
+                        }
+                        for i, n in enumerate(hum_data["notes"][:-1])
+                    ],
+                    "pedals": hum_data["pedal_info"]["segments"],
+                    "replace_pedals": True,
+                },
+                timeout=5,
+            )
+            self.assertEqual(r_commit.status_code, 200)
+            committed_bytes = base64.b64decode(r_commit.json()["humanized_midi_base64"])
+            self.assertEqual(len(parse_midi_bytes(committed_bytes).notes), len(hum_data["notes"]) - 1)
         finally:
             server.shutdown()
             server.server_close()

@@ -16,7 +16,12 @@
     aiAnalysis: null,
     seed: 42,
     debounceTimer: null,
+    editSyncTimer: null,
     hoveredNote: null,
+    selectedNote: null,
+    undoStack: [],
+    drag: null,
+    suppressNextClick: false,
     // Audio engine state ("sf2" | "synth")
     audioEngine: "synth",
     sf2Available: false,
@@ -33,6 +38,8 @@
     playOffsetSec: 0,
     playCursorSec: 0,
     isScrubbing: false,
+    manualScrollCooldownUntil: 0,
+    isProgrammaticScroll: false,
     pxPerSec: 72,
     scheduledIndex: 0,
     schedulerId: null,
@@ -80,6 +87,16 @@
     zoomBadge: document.getElementById("zoomBadge"),
     btnResetZoom: document.getElementById("btnResetZoom"),
     hoverInfo: document.getElementById("hoverInfo"),
+    noteInspector: document.getElementById("noteInspector"),
+    inspectorEmpty: document.getElementById("inspectorEmpty"),
+    inspectorControls: document.getElementById("inspectorControls"),
+    inspNoteTitle: document.getElementById("inspNoteTitle"),
+    inpNoteVel: document.getElementById("inpNoteVel"),
+    inpNoteStart: document.getElementById("inpNoteStart"),
+    inpNoteDur: document.getElementById("inpNoteDur"),
+    btnPreviewSingleNote: document.getElementById("btnPreviewSingleNote"),
+    btnDeleteNote: document.getElementById("btnDeleteNote"),
+    btnUndoEdit: document.getElementById("btnUndoEdit"),
     statsGrid: document.getElementById("statsGrid"),
     analysisBadge: document.getElementById("analysisBadge"),
     analysisComment: document.getElementById("analysisComment"),
@@ -235,6 +252,8 @@
     state.summary = data.summary;
     state.stats = data.stats;
     state.notes = data.notes || [];
+    state.selectedNote = null;
+    state.undoStack = [];
     state.originalPedals = data.original_pedals || [];
     state.pedalInfo = data.pedal_info || null;
     state.humanizedPedals = state.pedalInfo ? state.pedalInfo.segments || [] : [];
@@ -293,7 +312,9 @@
 
     els.canvasEmpty.classList.add("hidden");
     els.canvasWrap.classList.remove("hidden");
+    els.noteInspector.classList.remove("hidden");
 
+    refreshInspectorUi();
     renderStats(data.stats);
     renderAnalysis(state.aiAnalysis);
     drawCanvas();
@@ -579,13 +600,22 @@
         ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight -
         noteH / 2;
 
-      const isHovered = state.hoveredNote && state.hoveredNote.index === n.index;
+      const isHovered = state.hoveredNote === n;
+      const isSelected = state.selectedNote === n;
       const alpha = 0.35 + (n.new_velocity / 127) * 0.65;
 
       ctx.fillStyle = roleColor(n.role, Math.min(1, alpha));
       ctx.fillRect(x, y, w, noteH);
-      if (isHovered) {
+      if (isSelected) {
         ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 1, y - 1, w + 2, noteH + 2);
+        // Right resize grip indicator
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x + w - 3, y, 3, noteH);
+        ctx.lineWidth = 1;
+      } else if (isHovered) {
+        ctx.strokeStyle = "rgba(255,255,255,0.75)";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x - 1, y - 1, w + 2, noteH + 2);
         ctx.lineWidth = 1;
@@ -598,11 +628,17 @@
 
       const newH = (n.new_velocity / 127) * g.velHeight;
       const newY = g.velTop + g.velHeight - newH;
-      ctx.fillStyle = roleColor(n.role, isHovered ? 1 : 0.9);
+      ctx.fillStyle = roleColor(n.role, isSelected || isHovered ? 1 : 0.9);
       ctx.fillRect(x + 1, newY, 3.5, newH);
       ctx.beginPath();
-      ctx.arc(x + 2.75, newY, isHovered ? 3.5 : 2.3, 0, Math.PI * 2);
+      ctx.arc(x + 2.75, newY, isSelected || isHovered ? 3.8 : 2.3, 0, Math.PI * 2);
       ctx.fill();
+      if (isSelected) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
     });
 
     // Playback cursor
@@ -618,37 +654,388 @@
     }
   }
 
-  els.pianoCanvas.addEventListener("mousemove", (e) => {
-    if (!state.notes.length || !state.summary) return;
+  function getPitchMetrics(g) {
+    const minPitch = Math.max(21, (state.summary?.min_pitch || 48) - 3);
+    const maxPitch = Math.min(108, (state.summary?.max_pitch || 84) + 3);
+    const pitchRange = Math.max(12, maxPitch - minPitch + 1);
+    const noteH = Math.max(4.5, Math.min(11, g.rollHeight / pitchRange));
+    return { minPitch, maxPitch, pitchRange, noteH };
+  }
+
+  function hitTestCanvas(mx, my) {
+    const g = getCanvasGeometry();
+    const m = getPitchMetrics(g);
+
+    if (my >= g.velTop - 6 && my <= g.velTop + g.velHeight + 6) {
+      let closest = null;
+      let bestDist = 10;
+      state.notes.forEach((n) => {
+        const nx = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
+        const d = Math.abs(mx - (nx + 2));
+        if (d < bestDist) {
+          bestDist = d;
+          closest = n;
+        }
+      });
+      return { zone: "velocity", note: closest, g, m };
+    }
+
+    if (my >= g.rollTop && my <= g.rollTop + g.rollHeight) {
+      for (let i = state.notes.length - 1; i >= 0; i--) {
+        const n = state.notes[i];
+        const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
+        const w = Math.max(6, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
+        const y =
+          g.rollTop +
+          g.rollHeight -
+          ((n.pitch - m.minPitch + 0.5) / m.pitchRange) * g.rollHeight -
+          m.noteH / 2;
+        if (mx >= x - 2 && mx <= x + w + 4 && my >= y - 4 && my <= y + m.noteH + 4) {
+          const onRightEdge = mx >= x + Math.max(5, w - 6);
+          return { zone: onRightEdge ? "note_resize" : "note_move", note: n, g, m };
+        }
+      }
+      const timeSec = Math.max(0, Math.min(g.totalSec, ((mx - g.padLeft) / g.plotW) * g.totalSec));
+      const pitchFloat = m.minPitch + ((g.rollTop + g.rollHeight - my) / g.rollHeight) * m.pitchRange - 0.5;
+      const pitch = Math.max(21, Math.min(108, Math.round(pitchFloat)));
+      return { zone: "roll_empty", note: null, timeSec, pitch, g, m };
+    }
+
+    const timeSec = Math.max(0, Math.min(g.totalSec, ((mx - g.padLeft) / g.plotW) * g.totalSec));
+    return { zone: "ruler", note: null, timeSec, g, m };
+  }
+
+  function pushUndoSnapshot() {
+    const snap = state.notes.map((n) => ({ ...n }));
+    const selIdx = state.selectedNote ? state.notes.indexOf(state.selectedNote) : -1;
+    state.undoStack.push({ notes: snap, selectedIndex: selIdx });
+    if (state.undoStack.length > 35) {
+      state.undoStack.shift();
+    }
+    els.btnUndoEdit.disabled = state.undoStack.length === 0;
+  }
+
+  function undoLastEdit() {
+    if (!state.undoStack.length) return;
+    const snap = state.undoStack.pop();
+    state.notes = snap.notes.map((n) => ({ ...n }));
+    state.selectedNote =
+      snap.selectedIndex >= 0 && snap.selectedIndex < state.notes.length
+        ? state.notes[snap.selectedIndex]
+        : null;
+    els.btnUndoEdit.disabled = state.undoStack.length === 0;
+    finalizeManualEdits();
+  }
+
+  function refreshInspectorUi() {
+    els.btnUndoEdit.disabled = state.undoStack.length === 0;
+    const n = state.selectedNote;
+    if (!n) {
+      els.inspectorEmpty.classList.remove("hidden");
+      els.inspectorControls.classList.add("hidden");
+      return;
+    }
+    els.inspectorEmpty.classList.add("hidden");
+    els.inspectorControls.classList.remove("hidden");
+    els.inspNoteTitle.textContent = `${pitchToName(n.pitch)} (MIDI ${n.pitch})`;
+    els.inpNoteVel.value = String(n.new_velocity);
+    els.inpNoteStart.value = n.start_sec.toFixed(2);
+    els.inpNoteDur.value = Math.max(0.04, n.end_sec - n.start_sec).toFixed(2);
+  }
+
+  function recomputeLocalStats() {
+    if (!state.notes.length) {
+      renderStats({
+        original_min: 0,
+        original_max: 0,
+        original_avg: 0,
+        humanized_min: 0,
+        humanized_max: 0,
+        humanized_avg: 0,
+        melody_count: 0,
+        melody_avg: 0,
+        inner_count: 0,
+        inner_avg: 0,
+        bass_count: 0,
+        bass_avg: 0,
+        original_std: 0,
+        humanized_std: 0,
+        effective_texture: state.stats?.effective_texture || "solo",
+      });
+      return;
+    }
+    const orig = state.notes.map((n) => n.original_velocity);
+    const hum = state.notes.map((n) => n.new_velocity);
+    const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : 0);
+    const std = (arr) => {
+      if (!arr.length) return 0;
+      const m = arr.reduce((a, b) => a + b, 0) / arr.length;
+      return Math.round(Math.sqrt(arr.reduce((s, x) => s + (x - m) * (x - m), 0) / arr.length) * 10) / 10;
+    };
+    const byRole = (r) => state.notes.filter((n) => n.role === r).map((n) => n.new_velocity);
+    const mel = byRole("melody");
+    const inn = byRole("inner");
+    const bas = byRole("bass");
+
+    state.stats = {
+      ...(state.stats || {}),
+      note_count: state.notes.length,
+      melody_count: mel.length,
+      inner_count: inn.length,
+      bass_count: bas.length,
+      original_min: Math.min(...orig),
+      original_max: Math.max(...orig),
+      original_avg: avg(orig),
+      original_std: std(orig),
+      humanized_min: Math.min(...hum),
+      humanized_max: Math.max(...hum),
+      humanized_avg: avg(hum),
+      humanized_std: std(hum),
+      melody_avg: avg(mel),
+      inner_avg: avg(inn),
+      bass_avg: avg(bas),
+    };
+    renderStats(state.stats);
+  }
+
+  async function commitManualEditsToServer() {
+    if (!state.originalMidiBase64) return;
+    try {
+      const resp = await fetch("/api/commit_edits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          midi_base64: state.originalMidiBase64,
+          notes: state.notes.map((n) => ({
+            track: n.track ?? 0,
+            channel: n.channel ?? 0,
+            pitch: n.pitch,
+            velocity: n.new_velocity,
+            start_sec: n.start_sec,
+            end_sec: n.end_sec,
+          })),
+          pedals: state.humanizedPedals,
+          replace_pedals: state.pedalInfo ? state.pedalInfo.applied_mode !== "kept_existing" : true,
+        }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.humanized_midi_base64) {
+        state.humanizedMidiBase64 = data.humanized_midi_base64;
+      }
+    } catch (_) {}
+  }
+
+  function finalizeManualEdits() {
+    state.notes.sort((a, b) => a.start_sec - b.start_sec || a.pitch - b.pitch);
+    state.notes.forEach((n, idx) => {
+      n.index = idx;
+    });
+    if (state.notes.length && state.summary) {
+      const maxEnd = Math.max(...state.notes.map((n) => n.end_sec));
+      state.summary.duration_sec = Math.max(state.summary.duration_sec, maxEnd);
+      state.summary.min_pitch = Math.min(...state.notes.map((n) => n.pitch));
+      state.summary.max_pitch = Math.max(...state.notes.map((n) => n.pitch));
+      state.summary.note_count = state.notes.length;
+      els.seekBar.max = String(Math.max(1, state.summary.duration_sec));
+      els.totalTime.textContent = formatSec(state.summary.duration_sec);
+    }
+    clearRenderCache();
+    recomputeLocalStats();
+    refreshInspectorUi();
+    drawCanvas();
+
+    clearTimeout(state.editSyncTimer);
+    state.editSyncTimer = setTimeout(() => {
+      commitManualEditsToServer();
+    }, 180);
+  }
+
+  function previewSingleNote(note) {
+    if (!note) return;
+    ensureAudioContext();
+    triggerSynthNote({ ...note, start_sec: 0, end_sec: Math.min(0.8, Math.max(0.25, note.end_sec - note.start_sec)) }, state.audioCtx.currentTime + 0.01, note.new_velocity);
+  }
+
+  function deleteSelectedNote() {
+    if (!state.selectedNote) return;
+    const idx = state.notes.indexOf(state.selectedNote);
+    if (idx === -1) return;
+    pushUndoSnapshot();
+    state.notes.splice(idx, 1);
+    state.selectedNote = null;
+    if (state.hoveredNote && !state.notes.includes(state.hoveredNote)) {
+      state.hoveredNote = null;
+    }
+    finalizeManualEdits();
+  }
+
+  function applyVelocityBrush(mx, lastMx, my, g) {
+    const rawVel = Math.round(((g.velTop + g.velHeight - my) / g.velHeight) * 127);
+    const vel = Math.max(1, Math.min(127, rawVel));
+    const minX = Math.min(mx, lastMx) - 7;
+    const maxX = Math.max(mx, lastMx) + 7;
+    let touched = null;
+    state.notes.forEach((n) => {
+      const nx = g.padLeft + (n.start_sec / g.totalSec) * g.plotW + 2;
+      if (nx >= minX && nx <= maxX) {
+        n.new_velocity = vel;
+        touched = n;
+      }
+    });
+    if (touched) {
+      state.selectedNote = touched;
+      refreshInspectorUi();
+      els.hoverInfo.textContent = `手绘力度：${pitchToName(touched.pitch)} → 力度 ${vel}`;
+    }
+    drawCanvas();
+  }
+
+  els.pianoCanvas.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || !state.notes.length || !state.summary) return;
     const rect = els.pianoCanvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const g = getCanvasGeometry();
-    const minPitch = Math.max(21, (state.summary.min_pitch || 48) - 3);
-    const maxPitch = Math.min(108, (state.summary.max_pitch || 84) + 3);
-    const pitchRange = Math.max(12, maxPitch - minPitch + 1);
-    const noteH = Math.max(4.5, Math.min(11, g.rollHeight / pitchRange));
+    const hit = hitTestCanvas(mx, my);
 
-    let found = null;
-    for (let i = state.notes.length - 1; i >= 0; i--) {
-      const n = state.notes[i];
-      const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
-      const w = Math.max(6, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
-      const y =
-        g.rollTop +
-        g.rollHeight -
-        ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight -
-        noteH / 2;
-      if (mx >= x - 2 && mx <= x + w + 2 && my >= y - 4 && my <= y + noteH + 4) {
-        found = n;
-        break;
-      }
-      if (mx >= x - 3 && mx <= x + 6 && my >= g.velTop && my <= g.velTop + g.velHeight) {
-        found = n;
-        break;
-      }
+    if (hit.zone === "velocity") {
+      pushUndoSnapshot();
+      state.drag = { type: "velocity", startMx: mx, lastMx: mx, g: hit.g, moved: true };
+      applyVelocityBrush(mx, mx, my, hit.g);
+      state.suppressNextClick = true;
+      return;
     }
 
+    if (hit.zone === "note_move" || hit.zone === "note_resize") {
+      const n = hit.note;
+      state.selectedNote = n;
+      refreshInspectorUi();
+      drawCanvas();
+      state.drag = {
+        type: hit.zone,
+        note: n,
+        startMx: mx,
+        startMy: my,
+        origPitch: n.pitch,
+        origStart: n.start_sec,
+        origEnd: n.end_sec,
+        g: hit.g,
+        m: hit.m,
+        moved: false,
+      };
+      state.suppressNextClick = true;
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!state.drag || !state.summary) return;
+    const rect = els.pianoCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const d = state.drag;
+
+    if (d.type === "velocity") {
+      applyVelocityBrush(mx, d.lastMx, my, d.g);
+      d.lastMx = mx;
+      return;
+    }
+
+    const dx = mx - d.startMx;
+    const dy = my - d.startMy;
+    if (!d.moved && Math.hypot(dx, dy) < 3) return;
+    if (!d.moved) {
+      pushUndoSnapshot();
+      d.moved = true;
+    }
+
+    const n = d.note;
+    const dt = (dx / Math.max(1, d.g.plotW)) * d.g.totalSec;
+    if (d.type === "note_move") {
+      const pitchStep = d.g.rollHeight / d.m.pitchRange;
+      const dp = Math.round(-dy / Math.max(3, pitchStep));
+      const newPitch = Math.max(21, Math.min(108, d.origPitch + dp));
+      const dur = Math.max(0.04, d.origEnd - d.origStart);
+      const newStart = Math.max(0, d.origStart + dt);
+      if (newPitch !== n.pitch) {
+        n.pitch = newPitch;
+        previewSingleNote(n);
+      }
+      n.start_sec = newStart;
+      n.end_sec = newStart + dur;
+      els.hoverInfo.textContent = `移动音符：${pitchToName(n.pitch)} | 起音 ${n.start_sec.toFixed(2)}s | 力度 ${n.new_velocity}`;
+    } else if (d.type === "note_resize") {
+      n.end_sec = Math.max(n.start_sec + 0.04, d.origEnd + dt);
+      els.hoverInfo.textContent = `调整时值：${pitchToName(n.pitch)} | 时值 ${(n.end_sec - n.start_sec).toFixed(2)}s`;
+    }
+    refreshInspectorUi();
+    drawCanvas();
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (state.isScrubbing) {
+      state.isScrubbing = false;
+      seekTo(Number(els.seekBar.value), state.isPlaying);
+    }
+    if (!state.drag) return;
+    const wasMoved = state.drag.moved;
+    state.drag = null;
+    if (wasMoved) {
+      finalizeManualEdits();
+    }
+  });
+
+  els.pianoCanvas.addEventListener("dblclick", (e) => {
+    if (!state.summary) return;
+    const rect = els.pianoCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const hit = hitTestCanvas(mx, my);
+    if (hit.zone !== "roll_empty") return;
+
+    pushUndoSnapshot();
+    const refNote = state.notes[0];
+    const role = hit.pitch >= 60 ? "melody" : hit.pitch <= 55 ? "bass" : "inner";
+    const newNote = {
+      index: state.notes.length,
+      track: refNote ? refNote.track : 0,
+      channel: refNote ? refNote.channel : 0,
+      pitch: hit.pitch,
+      velocity: 82,
+      original_velocity: 82,
+      new_velocity: 82,
+      start_sec: Number(hit.timeSec.toFixed(3)),
+      end_sec: Number((hit.timeSec + 0.45).toFixed(3)),
+      start_beat: 0,
+      duration_beats: 0.5,
+      bar_index: 0,
+      beat_in_bar: 0,
+      beats_per_bar: refNote ? refNote.beats_per_bar : 4,
+      role,
+      phrase_id: 0,
+    };
+    state.notes.push(newNote);
+    state.selectedNote = newNote;
+    previewSingleNote(newNote);
+    finalizeManualEdits();
+  });
+
+  els.pianoCanvas.addEventListener("mousemove", (e) => {
+    if (state.drag || !state.notes.length || !state.summary) return;
+    const rect = els.pianoCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const hit = hitTestCanvas(mx, my);
+
+    if (hit.zone === "note_resize") {
+      els.pianoCanvas.style.cursor = "ew-resize";
+    } else if (hit.zone === "note_move") {
+      els.pianoCanvas.style.cursor = "grab";
+    } else if (hit.zone === "velocity") {
+      els.pianoCanvas.style.cursor = "ns-resize";
+    } else {
+      els.pianoCanvas.style.cursor = "crosshair";
+    }
+
+    const found = hit.note;
     if (found !== state.hoveredNote) {
       state.hoveredNote = found;
       if (found) {
@@ -657,7 +1044,7 @@
         const sign = diff >= 0 ? `+${diff}` : `${diff}`;
         els.hoverInfo.textContent = `音符 ${pitchToName(found.pitch)} (${roleCn}) | 第 ${found.bar_index + 1} 小节 | 原力度 ${found.original_velocity} → 新力度 ${found.new_velocity} (${sign})`;
       } else {
-        els.hoverInfo.textContent = "提示：空格键暂停/继续，Ctrl + 滚轮横向缩放，点击卷帘窗或拖动上方进度条可跳转播放位置";
+        els.hoverInfo.textContent = "提示：空格键暂停/继续 · Ctrl+滚轮缩放 · 在力度区拖动可手绘力度 · 拖动音符可改音高/位置/长短 · 双击空白加音符";
       }
       drawCanvas();
     }
@@ -821,8 +1208,18 @@
     state.activeVoices = [];
   }
 
+  function setScrollLeftProgrammatically(wrap, targetLeft) {
+    state.isProgrammaticScroll = true;
+    wrap.scrollLeft = Math.max(0, targetLeft);
+    requestAnimationFrame(() => {
+      state.isProgrammaticScroll = false;
+    });
+  }
+
   function scrollToPlayheadIfNeeded(sec, forceCenter = false) {
     if (!state.summary || !els.chkFollowPlayhead.checked) return;
+    if (!forceCenter && performance.now() < state.manualScrollCooldownUntil) return;
+
     const wrap = els.canvasWrap;
     if (!wrap || wrap.clientWidth <= 0) return;
     const g = getCanvasGeometry();
@@ -832,25 +1229,25 @@
 
     if (forceCenter) {
       if (px < curLeft + 30 || px > curLeft + viewW - 30) {
-        wrap.scrollLeft = Math.max(0, px - viewW * 0.35);
+        setScrollLeftProgrammatically(wrap, px - viewW * 0.35);
       }
       return;
     }
 
     // Smooth DAW follow: once playhead reaches 55% of viewport, scroll smoothly with it
     if (px > curLeft + viewW * 0.55) {
-      wrap.scrollLeft = Math.max(0, px - viewW * 0.55);
+      setScrollLeftProgrammatically(wrap, px - viewW * 0.55);
     } else if (px < curLeft + 24) {
-      wrap.scrollLeft = Math.max(0, px - viewW * 0.2);
+      setScrollLeftProgrammatically(wrap, px - viewW * 0.2);
     }
   }
 
   function updateCursorUi(sec, allowFollow = true) {
+    // Do NOT snap playhead/seekBar back while user is dragging the seek bar!
+    if (state.isScrubbing) return;
     state.playCursorSec = sec;
     els.playTime.textContent = formatSec(sec);
-    if (!state.isScrubbing) {
-      els.seekBar.value = String(Math.min(Number(els.seekBar.max || 100), Math.max(0, sec)));
-    }
+    els.seekBar.value = String(Math.min(Number(els.seekBar.max || 100), Math.max(0, sec)));
     if (allowFollow && state.isPlaying) {
       scrollToPlayheadIfNeeded(sec, false);
     }
@@ -1121,6 +1518,10 @@
     }
   });
 
+  els.seekBar.addEventListener("pointerdown", () => {
+    state.isScrubbing = true;
+  });
+
   els.seekBar.addEventListener("input", () => {
     state.isScrubbing = true;
     const val = Number(els.seekBar.value);
@@ -1132,17 +1533,33 @@
 
   els.seekBar.addEventListener("change", () => {
     state.isScrubbing = false;
+    state.manualScrollCooldownUntil = 0;
     seekTo(Number(els.seekBar.value), state.isPlaying);
   });
 
+  els.canvasWrap.addEventListener("scroll", () => {
+    if (!state.isProgrammaticScroll && state.isPlaying) {
+      // Give the user 2.5s of freedom to inspect other bars before auto-follow resumes
+      state.manualScrollCooldownUntil = performance.now() + 2500;
+    }
+  });
+
   els.pianoCanvas.addEventListener("click", (e) => {
+    if (state.suppressNextClick) {
+      state.suppressNextClick = false;
+      return;
+    }
     if (!state.summary) return;
     const rect = els.pianoCanvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
-    const g = getCanvasGeometry();
-    if (mx < g.padLeft || mx > g.width - g.padRight) return;
-    const ratio = (mx - g.padLeft) / g.plotW;
-    seekTo(ratio * g.totalSec, state.isPlaying);
+    const my = e.clientY - rect.top;
+    const hit = hitTestCanvas(mx, my);
+    if (hit.zone === "roll_empty" || hit.zone === "ruler") {
+      state.selectedNote = null;
+      refreshInspectorUi();
+      state.manualScrollCooldownUntil = 0;
+      seekTo(hit.timeSec, state.isPlaying);
+    }
   });
 
   // Ctrl + Wheel horizontal zoom anchored at mouse position
@@ -1181,15 +1598,32 @@
     scrollToPlayheadIfNeeded(state.playCursorSec, true);
   });
 
-  // Spacebar shortcut for Play / Pause
+  // Spacebar Play/Pause, Delete note, Ctrl+Z Undo
   window.addEventListener("keydown", (e) => {
-    if (e.code !== "Space") return;
     const active = document.activeElement;
-    if (active) {
-      const tag = active.tagName;
-      if (tag === "TEXTAREA" || tag === "SELECT") return;
-      if (tag === "INPUT" && active.type !== "range") return;
+    const isTextField =
+      active &&
+      (active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        (active.tagName === "INPUT" && active.type !== "range"));
+
+    if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ" && !isTextField) {
+      if (state.undoStack.length) {
+        e.preventDefault();
+        undoLastEdit();
+      }
+      return;
     }
+
+    if ((e.code === "Delete" || e.code === "Backspace") && !isTextField) {
+      if (state.selectedNote) {
+        e.preventDefault();
+        deleteSelectedNote();
+      }
+      return;
+    }
+
+    if (e.code !== "Space" || isTextField) return;
     if (!state.notes.length) return;
     e.preventDefault();
     if (state.isPlaying) {
@@ -1198,6 +1632,48 @@
       startPlayback(state.playMode);
     }
   });
+
+  // Inspector controls
+  document.querySelectorAll("[data-pitch-delta]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.selectedNote) return;
+      pushUndoSnapshot();
+      const delta = Number(btn.dataset.pitchDelta || 0);
+      state.selectedNote.pitch = Math.max(21, Math.min(108, state.selectedNote.pitch + delta));
+      previewSingleNote(state.selectedNote);
+      finalizeManualEdits();
+    });
+  });
+
+  els.inpNoteVel.addEventListener("change", () => {
+    if (!state.selectedNote) return;
+    pushUndoSnapshot();
+    state.selectedNote.new_velocity = Math.max(1, Math.min(127, Math.round(Number(els.inpNoteVel.value) || 80)));
+    previewSingleNote(state.selectedNote);
+    finalizeManualEdits();
+  });
+
+  els.inpNoteStart.addEventListener("change", () => {
+    if (!state.selectedNote) return;
+    pushUndoSnapshot();
+    const dur = Math.max(0.04, state.selectedNote.end_sec - state.selectedNote.start_sec);
+    const ns = Math.max(0, Number(els.inpNoteStart.value) || 0);
+    state.selectedNote.start_sec = ns;
+    state.selectedNote.end_sec = ns + dur;
+    finalizeManualEdits();
+  });
+
+  els.inpNoteDur.addEventListener("change", () => {
+    if (!state.selectedNote) return;
+    pushUndoSnapshot();
+    const dur = Math.max(0.04, Number(els.inpNoteDur.value) || 0.25);
+    state.selectedNote.end_sec = state.selectedNote.start_sec + dur;
+    finalizeManualEdits();
+  });
+
+  els.btnPreviewSingleNote.addEventListener("click", () => previewSingleNote(state.selectedNote));
+  els.btnDeleteNote.addEventListener("click", deleteSelectedNote);
+  els.btnUndoEdit.addEventListener("click", undoLastEdit);
 
   els.btnEngineSf2.addEventListener("click", () => {
     stopPlayback();
