@@ -91,6 +91,7 @@
     inspectorEmpty: document.getElementById("inspectorEmpty"),
     inspectorControls: document.getElementById("inspectorControls"),
     inspNoteTitle: document.getElementById("inspNoteTitle"),
+    rngInspVel: document.getElementById("rngInspVel"),
     inpNoteVel: document.getElementById("inpNoteVel"),
     inpNoteStart: document.getElementById("inpNoteStart"),
     inpNoteDur: document.getElementById("inpNoteDur"),
@@ -590,7 +591,7 @@
       ctx.fillText(String(v), 8, y + 3);
     });
 
-    // Notes + velocity stems
+    // Notes in Piano Roll
     state.notes.forEach((n) => {
       const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
       const w = Math.max(3, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
@@ -620,25 +621,41 @@
         ctx.strokeRect(x - 1, y - 1, w + 2, noteH + 2);
         ctx.lineWidth = 1;
       }
+    });
+
+    // Fan simultaneous chord velocity stems slightly horizontally so overlapping notes are visible & grabbable
+    const stemLayouts = computeStemLayouts(g);
+    const drawStem = (item) => {
+      const n = item.note;
+      const sx = item.stemX;
+      const isHovered = state.hoveredNote === n;
+      const isSelected = state.selectedNote === n;
 
       const origH = (n.original_velocity / 127) * g.velHeight;
       const origY = g.velTop + g.velHeight - origH;
-      ctx.fillStyle = "rgba(148, 163, 184, 0.28)";
-      ctx.fillRect(x - 1, origY, 3, origH);
+      ctx.fillStyle = "rgba(148, 163, 184, 0.24)";
+      ctx.fillRect(sx - 1.5, origY, 2.5, origH);
 
       const newH = (n.new_velocity / 127) * g.velHeight;
       const newY = g.velTop + g.velHeight - newH;
-      ctx.fillStyle = roleColor(n.role, isSelected || isHovered ? 1 : 0.9);
-      ctx.fillRect(x + 1, newY, 3.5, newH);
+      ctx.fillStyle = roleColor(n.role, isSelected || isHovered ? 1 : 0.88);
+      ctx.fillRect(sx - 1.5, newY, 3, newH);
       ctx.beginPath();
-      ctx.arc(x + 2.75, newY, isSelected || isHovered ? 3.8 : 2.3, 0, Math.PI * 2);
+      ctx.arc(sx, newY, isSelected ? 4.3 : isHovered ? 3.8 : 2.8, 0, Math.PI * 2);
       ctx.fill();
       if (isSelected) {
         ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
         ctx.lineWidth = 1;
       }
+    };
+
+    stemLayouts.forEach((item) => {
+      if (item.note !== state.selectedNote) drawStem(item);
+    });
+    stemLayouts.forEach((item) => {
+      if (item.note === state.selectedNote) drawStem(item);
     });
 
     // Playback cursor
@@ -654,6 +671,29 @@
     }
   }
 
+  function computeStemLayouts(g) {
+    if (!state.notes.length) return [];
+    const sorted = [...state.notes].sort((a, b) => a.start_sec - b.start_sec || a.pitch - b.pitch);
+    const layouts = [];
+    let i = 0;
+    while (i < sorted.length) {
+      let j = i + 1;
+      while (j < sorted.length && sorted[j].start_sec - sorted[i].start_sec <= 0.025) {
+        j++;
+      }
+      const groupCount = j - i;
+      const spread = groupCount <= 4 ? 5.5 : 4.0;
+      for (let k = i; k < j; k++) {
+        const n = sorted[k];
+        const baseX = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
+        const offset = (k - i - (groupCount - 1) / 2) * spread;
+        layouts.push({ note: n, stemX: baseX + offset });
+      }
+      i = j;
+    }
+    return layouts;
+  }
+
   function getPitchMetrics(g) {
     const minPitch = Math.max(21, (state.summary?.min_pitch || 48) - 3);
     const maxPitch = Math.min(108, (state.summary?.max_pitch || 84) + 3);
@@ -667,17 +707,18 @@
     const m = getPitchMetrics(g);
 
     if (my >= g.velTop - 6 && my <= g.velTop + g.velHeight + 6) {
+      const layouts = computeStemLayouts(g);
       let closest = null;
-      let bestDist = 10;
-      state.notes.forEach((n) => {
-        const nx = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
-        const d = Math.abs(mx - (nx + 2));
-        if (d < bestDist) {
-          bestDist = d;
-          closest = n;
+      let bestScore = 10;
+      layouts.forEach((item) => {
+        const d = Math.abs(mx - item.stemX);
+        const effectiveDist = item.note === state.selectedNote ? d * 0.65 : d;
+        if (d <= 9 && effectiveDist < bestScore) {
+          bestScore = effectiveDist;
+          closest = item.note;
         }
       });
-      return { zone: "velocity", note: closest, g, m };
+      return { zone: "velocity", note: closest, g, m, layouts };
     }
 
     if (my >= g.rollTop && my <= g.rollTop + g.rollHeight) {
@@ -738,6 +779,7 @@
     els.inspectorEmpty.classList.add("hidden");
     els.inspectorControls.classList.remove("hidden");
     els.inspNoteTitle.textContent = `${pitchToName(n.pitch)} (MIDI ${n.pitch})`;
+    els.rngInspVel.value = String(n.new_velocity);
     els.inpNoteVel.value = String(n.new_velocity);
     els.inpNoteStart.value = n.start_sec.toFixed(2);
     els.inpNoteDur.value = Math.max(0.04, n.end_sec - n.start_sec).toFixed(2);
@@ -869,23 +911,37 @@
     finalizeManualEdits();
   }
 
-  function applyVelocityBrush(mx, lastMx, my, g) {
+  function applyVelocitySingleOrBrush(mx, my, dragState) {
+    const g = dragState.g;
     const rawVel = Math.round(((g.velTop + g.velHeight - my) / g.velHeight) * 127);
     const vel = Math.max(1, Math.min(127, rawVel));
-    const minX = Math.min(mx, lastMx) - 7;
-    const maxX = Math.max(mx, lastMx) + 7;
+
+    if (!dragState.sweepMode && Math.abs(mx - dragState.startMx) > 14) {
+      dragState.sweepMode = true;
+    }
+
+    if (!dragState.sweepMode && dragState.lockedNote) {
+      dragState.lockedNote.new_velocity = vel;
+      state.selectedNote = dragState.lockedNote;
+      refreshInspectorUi();
+      els.hoverInfo.textContent = `单音力度精修：${pitchToName(dragState.lockedNote.pitch)} → 力度 ${vel}`;
+      drawCanvas();
+      return;
+    }
+
+    const minX = Math.min(mx, dragState.lastMx) - 6;
+    const maxX = Math.max(mx, dragState.lastMx) + 6;
     let touched = null;
-    state.notes.forEach((n) => {
-      const nx = g.padLeft + (n.start_sec / g.totalSec) * g.plotW + 2;
-      if (nx >= minX && nx <= maxX) {
-        n.new_velocity = vel;
-        touched = n;
+    dragState.layouts.forEach((item) => {
+      if (item.stemX >= minX && item.stemX <= maxX) {
+        item.note.new_velocity = vel;
+        touched = item.note;
       }
     });
     if (touched) {
       state.selectedNote = touched;
       refreshInspectorUi();
-      els.hoverInfo.textContent = `手绘力度：${pitchToName(touched.pitch)} → 力度 ${vel}`;
+      els.hoverInfo.textContent = `批量手绘力度：${pitchToName(touched.pitch)} → 力度 ${vel}`;
     }
     drawCanvas();
   }
@@ -899,8 +955,21 @@
 
     if (hit.zone === "velocity") {
       pushUndoSnapshot();
-      state.drag = { type: "velocity", startMx: mx, lastMx: mx, g: hit.g, moved: true };
-      applyVelocityBrush(mx, mx, my, hit.g);
+      const locked = hit.note || state.selectedNote || null;
+      if (locked) {
+        state.selectedNote = locked;
+      }
+      state.drag = {
+        type: "velocity",
+        lockedNote: locked,
+        sweepMode: false,
+        startMx: mx,
+        lastMx: mx,
+        g: hit.g,
+        layouts: hit.layouts || [],
+        moved: true,
+      };
+      applyVelocitySingleOrBrush(mx, my, state.drag);
       state.suppressNextClick = true;
       return;
     }
@@ -911,11 +980,12 @@
       refreshInspectorUi();
       drawCanvas();
       state.drag = {
-        type: hit.zone,
+        type: e.altKey ? "note_velocity" : hit.zone,
         note: n,
         startMx: mx,
         startMy: my,
         origPitch: n.pitch,
+        origVel: n.new_velocity,
         origStart: n.start_sec,
         origEnd: n.end_sec,
         g: hit.g,
@@ -934,7 +1004,7 @@
     const d = state.drag;
 
     if (d.type === "velocity") {
-      applyVelocityBrush(mx, d.lastMx, my, d.g);
+      applyVelocitySingleOrBrush(mx, my, d);
       d.lastMx = mx;
       return;
     }
@@ -949,7 +1019,11 @@
 
     const n = d.note;
     const dt = (dx / Math.max(1, d.g.plotW)) * d.g.totalSec;
-    if (d.type === "note_move") {
+    if (d.type === "note_velocity") {
+      const newVel = Math.max(1, Math.min(127, Math.round(d.origVel - dy * 0.75)));
+      n.new_velocity = newVel;
+      els.hoverInfo.textContent = `音符力度 (Alt+拖)：${pitchToName(n.pitch)} → 力度 ${newVel}`;
+    } else if (d.type === "note_move") {
       const pitchStep = d.g.rollHeight / d.m.pitchRange;
       const dp = Math.round(-dy / Math.max(3, pitchStep));
       const newPitch = Math.max(21, Math.min(108, d.origPitch + dp));
@@ -1645,10 +1719,30 @@
     });
   });
 
+  els.rngInspVel.addEventListener("pointerdown", () => {
+    if (state.selectedNote) pushUndoSnapshot();
+  });
+
+  els.rngInspVel.addEventListener("input", () => {
+    if (!state.selectedNote) return;
+    const v = Math.max(1, Math.min(127, Math.round(Number(els.rngInspVel.value) || 80)));
+    state.selectedNote.new_velocity = v;
+    els.inpNoteVel.value = String(v);
+    drawCanvas();
+  });
+
+  els.rngInspVel.addEventListener("change", () => {
+    if (!state.selectedNote) return;
+    previewSingleNote(state.selectedNote);
+    finalizeManualEdits();
+  });
+
   els.inpNoteVel.addEventListener("change", () => {
     if (!state.selectedNote) return;
     pushUndoSnapshot();
-    state.selectedNote.new_velocity = Math.max(1, Math.min(127, Math.round(Number(els.inpNoteVel.value) || 80)));
+    const v = Math.max(1, Math.min(127, Math.round(Number(els.inpNoteVel.value) || 80)));
+    state.selectedNote.new_velocity = v;
+    els.rngInspVel.value = String(v);
     previewSingleNote(state.selectedNote);
     finalizeManualEdits();
   });
