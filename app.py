@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import mimetypes
 import threading
 import webbrowser
+from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,13 +18,23 @@ from urllib.parse import urlparse
 
 from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
 from humanizer.engine import HumanizeOptions, SectionDirective, humanize_notes
-from humanizer.midi_io import apply_velocities_to_midi_bytes, parse_midi_bytes
+from humanizer.midi_io import (
+    NoteEvent,
+    PedalSegment,
+    apply_humanization_to_midi_bytes,
+    parse_midi_bytes,
+)
+from humanizer.pedal import generate_auto_pedal
 from humanizer.presets import list_presets
 from humanizer.sample_midi import create_sample_pop_piano_midi
+from humanizer.sf2_renderer import DEFAULT_SF2_PATH, get_soundfont, render_midi_with_sf2
 
 ROOT_DIR = Path(__file__).resolve().parent
 STATIC_DIR = ROOT_DIR / "static"
 MAX_BODY_BYTES = 12 * 1024 * 1024  # 12 MB
+_WAV_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
+_WAV_CACHE_LOCK = threading.Lock()
+_WAV_CACHE_LIMIT = 10
 
 
 def _build_sections_from_payload(raw_sections: Any, total_bars: int) -> List[SectionDirective]:
@@ -111,7 +123,23 @@ def process_humanize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     result = humanize_notes(parsed.notes, options)
-    out_bytes = apply_velocities_to_midi_bytes(raw_bytes, parsed.notes, result.velocities)
+    pedal_mode = str(opt_dict.get("pedal_mode", "smart"))
+    pedal_res = generate_auto_pedal(
+        notes=parsed.notes,
+        ticks_per_beat=parsed.ticks_per_beat,
+        bpm=parsed.bpm,
+        preset_id=preset_id,
+        existing_pedals=parsed.pedals,
+        pedal_mode=pedal_mode,
+    )
+    replace_pedals = pedal_res.applied_mode in ("generated", "disabled")
+    out_bytes = apply_humanization_to_midi_bytes(
+        raw_bytes,
+        parsed.notes,
+        result.velocities,
+        pedal_segments=pedal_res.segments,
+        replace_pedals=replace_pedals,
+    )
 
     enriched_notes = []
     for note, detail in zip(parsed.notes, result.details):
@@ -128,9 +156,81 @@ def process_humanize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "stats": result.stats,
         "effective_params": result.effective_params,
         "ai_analysis": ai_analysis_dict,
+        "original_pedals": [p.to_dict() for p in parsed.pedals],
+        "pedal_info": pedal_res.to_dict(),
         "notes": enriched_notes,
         "humanized_midi_base64": base64.b64encode(out_bytes).decode("ascii"),
     }
+
+
+def render_wav_from_payload(payload: Dict[str, Any]) -> bytes:
+    """Render note/pedal timeline via SF2 SoundFont with in-memory LRU caching."""
+    sf2_path = str(payload.get("sf2_path") or DEFAULT_SF2_PATH).strip()
+    raw_notes = payload.get("notes") or []
+    raw_pedals = payload.get("pedals") or []
+    if not isinstance(raw_notes, list) or not raw_notes:
+        raise ValueError("缺少可渲染的音符数据")
+
+    cache_obj = {"sf2_path": sf2_path, "notes": raw_notes, "pedals": raw_pedals}
+    cache_key = hashlib.sha1(json.dumps(cache_obj, sort_keys=True).encode("utf-8")).hexdigest()
+
+    with _WAV_CACHE_LOCK:
+        cached = _WAV_CACHE.get(cache_key)
+        if cached is not None:
+            _WAV_CACHE.move_to_end(cache_key)
+            return cached
+
+    notes: List[NoteEvent] = []
+    velocities: List[int] = []
+    for idx, item in enumerate(raw_notes):
+        pitch = max(0, min(127, int(item.get("pitch", 60))))
+        vel = max(1, min(127, int(item.get("velocity", 80))))
+        s_sec = max(0.0, float(item.get("start_sec", 0.0)))
+        e_sec = max(s_sec + 0.03, float(item.get("end_sec", s_sec + 0.25)))
+        notes.append(
+            NoteEvent(
+                index=idx,
+                track=0,
+                msg_index=idx,
+                channel=0,
+                pitch=pitch,
+                velocity=vel,
+                start_tick=0,
+                end_tick=1,
+                start_sec=s_sec,
+                end_sec=e_sec,
+                start_beat=0.0,
+                duration_beats=0.5,
+                bar_index=0,
+                beat_in_bar=0.0,
+                beats_per_bar=4.0,
+            )
+        )
+        velocities.append(vel)
+
+    pedals: List[PedalSegment] = []
+    for item in raw_pedals:
+        s_sec = max(0.0, float(item.get("start_sec", 0.0)))
+        e_sec = max(s_sec + 0.02, float(item.get("end_sec", s_sec + 0.5)))
+        pedals.append(
+            PedalSegment(
+                start_tick=0,
+                end_tick=1,
+                start_sec=s_sec,
+                end_sec=e_sec,
+                start_beat=0.0,
+                end_beat=1.0,
+                value=int(item.get("value", 127)),
+                channel=0,
+            )
+        )
+
+    wav_bytes = render_midi_with_sf2(notes, velocities, pedals, sf2_path)
+    with _WAV_CACHE_LOCK:
+        _WAV_CACHE[cache_key] = wav_bytes
+        if len(_WAV_CACHE) > _WAV_CACHE_LIMIT:
+            _WAV_CACHE.popitem(last=False)
+    return wav_bytes
 
 
 class HumanizerRequestHandler(BaseHTTPRequestHandler):
@@ -199,14 +299,27 @@ class HumanizerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/presets":
             self._send_json(HTTPStatus.OK, {"presets": list_presets()})
             return
+        if path == "/api/sf2/status":
+            try:
+                sf = get_soundfont(DEFAULT_SF2_PATH)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"available": True, "default_path": DEFAULT_SF2_PATH, "info": sf.info()},
+                )
+            except Exception as exc:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"available": False, "default_path": DEFAULT_SF2_PATH, "error": str(exc)},
+                )
+            return
         if path == "/api/sample":
-            sample_bytes = create_sample_pop_piano_midi(flat_velocity=90)
+            sample_bytes = create_sample_pop_piano_midi(flat_velocity=90, include_pedal=False)
             b64 = base64.b64encode(sample_bytes).decode("ascii")
             result = process_humanize_payload(
                 {
                     "filename": "pop_ballad_demo_flat90.mid",
                     "midi_base64": b64,
-                    "options": {"preset_id": "pop_ballad"},
+                    "options": {"preset_id": "pop_ballad", "pedal_mode": "smart"},
                     "use_ai": False,
                 }
             )
@@ -218,6 +331,32 @@ class HumanizerRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed_url = urlparse(self.path)
+        if parsed_url.path == "/api/sf2/inspect":
+            try:
+                payload = self._read_json_body()
+                sf2_path = str(payload.get("path") or DEFAULT_SF2_PATH).strip()
+                sf = get_soundfont(sf2_path)
+                self._send_json(HTTPStatus.OK, {"available": True, "info": sf.info()})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"available": False, "error": str(exc)})
+            return
+
+        if parsed_url.path == "/api/render":
+            try:
+                payload = self._read_json_body()
+                wav_bytes = render_wav_from_payload(payload)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"渲染音频失败：{exc}"})
+            return
+
         if parsed_url.path != "/api/humanize":
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "接口不存在"})
             return

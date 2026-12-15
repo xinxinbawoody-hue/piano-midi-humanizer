@@ -8,7 +8,7 @@ from typing import List, Tuple
 import mido
 
 
-def create_sample_pop_piano_midi(flat_velocity: int = 90) -> bytes:
+def create_sample_pop_piano_midi(flat_velocity: int = 90, include_pedal: bool = True) -> bytes:
     """Create an 8-bar Pop Ballad piano piece (I-V-vi-IV) with flat robotic velocity."""
     tpb = 480
     mid = mido.MidiFile(type=1, ticks_per_beat=tpb)
@@ -58,9 +58,10 @@ def create_sample_pop_piano_midi(flat_velocity: int = 90) -> bytes:
 
     for bar_idx, pattern in enumerate(bars_lh):
         bar_beat = bar_idx * 4.0
-        # Sustain pedal down at bar start, lift slightly before next bar
-        lh_events.append((int(bar_beat * tpb), mido.Message("control_change", control=64, value=127, channel=0, time=0)))
-        lh_events.append((int((bar_beat + 3.85) * tpb), mido.Message("control_change", control=64, value=0, channel=0, time=0)))
+        if include_pedal:
+            # Sustain pedal down at bar start, lift slightly before next bar
+            lh_events.append((int(bar_beat * tpb), mido.Message("control_change", control=64, value=127, channel=0, time=0)))
+            lh_events.append((int((bar_beat + 3.85) * tpb), mido.Message("control_change", control=64, value=0, channel=0, time=0)))
         for step, pitch in enumerate(pattern):
             add_note(lh_events, pitch, bar_beat + step * 0.5, 0.48)
 

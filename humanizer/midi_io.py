@@ -47,6 +47,32 @@ class NoteEvent:
 
 
 @dataclass
+class PedalSegment:
+    """Represents a sustain pedal (CC64) active span."""
+
+    start_tick: int
+    end_tick: int
+    start_sec: float
+    end_sec: float
+    start_beat: float
+    end_beat: float
+    value: int = 127
+    channel: int = 0
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "start_tick": self.start_tick,
+            "end_tick": self.end_tick,
+            "start_sec": round(self.start_sec, 4),
+            "end_sec": round(self.end_sec, 4),
+            "start_beat": round(self.start_beat, 4),
+            "end_beat": round(self.end_beat, 4),
+            "value": self.value,
+            "channel": self.channel,
+        }
+
+
+@dataclass
 class TempoPoint:
     tick: int
     tempo_us: int
@@ -78,6 +104,7 @@ class ParsedMidi:
     bpm: float
     time_signature: str
     notes: List[NoteEvent] = field(default_factory=list)
+    pedals: List[PedalSegment] = field(default_factory=list)
 
     def summary(self) -> Dict[str, object]:
         velocities = [n.velocity for n in self.notes]
@@ -86,6 +113,7 @@ class ParsedMidi:
             "ticks_per_beat": self.ticks_per_beat,
             "track_count": self.track_count,
             "note_count": len(self.notes),
+            "pedal_count": len(self.pedals),
             "duration_sec": round(self.duration_sec, 2),
             "total_bars": self.total_bars,
             "bpm": round(self.bpm, 1),
@@ -212,17 +240,40 @@ def parse_midi_bytes(data: bytes) -> ParsedMidi:
     tempo_points, sig_points = _collect_meta_timelines(mid)
 
     notes: List[NoteEvent] = []
+    pedals: List[PedalSegment] = []
     max_tick = 0
 
     for track_idx, track in enumerate(mid.tracks):
         abs_tick = 0
         active_notes: Dict[Tuple[int, int], List[Tuple[int, int, int]]] = {}
+        active_pedal_by_ch: Dict[int, Tuple[int, int]] = {}
         for msg_idx, msg in enumerate(track):
             abs_tick += msg.time
             if abs_tick > max_tick:
                 max_tick = abs_tick
 
-            if msg.type == "note_on" and msg.velocity > 0:
+            if msg.type == "control_change" and msg.control == 64:
+                ch = msg.channel
+                if msg.value >= 64:
+                    if ch not in active_pedal_by_ch:
+                        active_pedal_by_ch[ch] = (abs_tick, msg.value)
+                else:
+                    if ch in active_pedal_by_ch:
+                        p_start, p_val = active_pedal_by_ch.pop(ch)
+                        p_end = max(p_start + 1, abs_tick)
+                        pedals.append(
+                            PedalSegment(
+                                start_tick=p_start,
+                                end_tick=p_end,
+                                start_sec=_tick_to_sec(p_start, tpb, tempo_points),
+                                end_sec=_tick_to_sec(p_end, tpb, tempo_points),
+                                start_beat=p_start / float(tpb),
+                                end_beat=p_end / float(tpb),
+                                value=p_val,
+                                channel=ch,
+                            )
+                        )
+            elif msg.type == "note_on" and msg.velocity > 0:
                 key = (msg.channel, msg.note)
                 active_notes.setdefault(key, []).append((abs_tick, msg_idx, msg.velocity))
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
@@ -257,6 +308,23 @@ def parse_midi_bytes(data: bytes) -> ParsedMidi:
                         )
                     )
 
+        # Close any dangling pedals cleanly
+        fallback_pedal_end = max(abs_tick, max_tick) + tpb // 4
+        for ch, (p_start, p_val) in active_pedal_by_ch.items():
+            p_end = max(p_start + 1, fallback_pedal_end)
+            pedals.append(
+                PedalSegment(
+                    start_tick=p_start,
+                    end_tick=p_end,
+                    start_sec=_tick_to_sec(p_start, tpb, tempo_points),
+                    end_sec=_tick_to_sec(p_end, tpb, tempo_points),
+                    start_beat=p_start / float(tpb),
+                    end_beat=p_end / float(tpb),
+                    value=p_val,
+                    channel=ch,
+                )
+            )
+
         # Close any dangling notes cleanly
         fallback_end = max(abs_tick, max_tick) + tpb // 2
         for (channel, pitch), stack in active_notes.items():
@@ -290,6 +358,7 @@ def parse_midi_bytes(data: bytes) -> ParsedMidi:
     notes.sort(key=lambda n: (n.start_tick, n.pitch, n.track, n.msg_index))
     for i, note in enumerate(notes):
         note.index = i
+    pedals.sort(key=lambda p: (p.start_tick, p.channel))
 
     duration_sec = _tick_to_sec(max_tick, tpb, tempo_points)
     if notes:
@@ -309,6 +378,7 @@ def parse_midi_bytes(data: bytes) -> ParsedMidi:
         bpm=primary_bpm,
         time_signature=primary_sig,
         notes=notes,
+        pedals=pedals,
     )
 
 
@@ -318,6 +388,23 @@ def apply_velocities_to_midi_bytes(
     new_velocities: List[int],
 ) -> bytes:
     """Write adjusted velocities back into original MIDI bytes without altering timing or pedals."""
+    return apply_humanization_to_midi_bytes(
+        original_data=original_data,
+        notes=notes,
+        new_velocities=new_velocities,
+        pedal_segments=None,
+        replace_pedals=False,
+    )
+
+
+def apply_humanization_to_midi_bytes(
+    original_data: bytes,
+    notes: List[NoteEvent],
+    new_velocities: List[int],
+    pedal_segments: Optional[List[PedalSegment]] = None,
+    replace_pedals: bool = False,
+) -> bytes:
+    """Write adjusted velocities (and optional CC64 sustain pedals) back into MIDI bytes."""
     if len(notes) != len(new_velocities):
         raise ValueError("notes and new_velocities length mismatch")
 
@@ -327,6 +414,62 @@ def apply_velocities_to_midi_bytes(
         msg = mid.tracks[note.track][note.msg_index]
         if msg.type == "note_on" and msg.velocity > 0:
             mid.tracks[note.track][note.msg_index] = msg.copy(velocity=clamped)
+
+    if replace_pedals and mid.tracks:
+        # Pick the track with the most notes to host the generated sustain pedal CC64 messages
+        track_note_counts: Dict[int, int] = {}
+        for n in notes:
+            track_note_counts[n.track] = track_note_counts.get(n.track, 0) + 1
+        target_track_idx = (
+            max(track_note_counts, key=lambda idx: track_note_counts[idx])
+            if track_note_counts
+            else 0
+        )
+
+        # Strip existing CC64 from all tracks while preserving exact delta timing of remaining messages
+        for t_idx, track in enumerate(mid.tracks):
+            abs_events: List[Tuple[int, int, mido.Message]] = []
+            abs_tick = 0
+            order = 0
+            for msg in track:
+                abs_tick += msg.time
+                if msg.type == "control_change" and msg.control == 64:
+                    continue
+                if msg.type == "end_of_track":
+                    continue
+                abs_events.append((abs_tick, order, msg.copy(time=0)))
+                order += 1
+
+            if t_idx == target_track_idx and pedal_segments:
+                for seg in pedal_segments:
+                    ch = max(0, min(15, int(seg.channel)))
+                    val = max(64, min(127, int(seg.value)))
+                    abs_events.append(
+                        (
+                            max(0, int(seg.start_tick)),
+                            order,
+                            mido.Message("control_change", control=64, value=val, channel=ch, time=0),
+                        )
+                    )
+                    order += 1
+                    abs_events.append(
+                        (
+                            max(0, int(seg.end_tick)),
+                            order,
+                            mido.Message("control_change", control=64, value=0, channel=ch, time=0),
+                        )
+                    )
+                    order += 1
+
+            abs_events.sort(key=lambda item: (item[0], item[1]))
+            rebuilt = mido.MidiTrack()
+            last_tick = 0
+            for tick_val, _, msg in abs_events:
+                delta = max(0, tick_val - last_tick)
+                rebuilt.append(msg.copy(time=delta))
+                last_tick = tick_val
+            rebuilt.append(mido.MetaMessage("end_of_track", time=0))
+            mid.tracks[t_idx] = rebuilt
 
     out = io.BytesIO()
     mid.save(file=out)

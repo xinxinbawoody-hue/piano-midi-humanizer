@@ -5,23 +5,33 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
 import mido
+import numpy as np
 import requests
 
 from app import create_server
 from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
 from humanizer.engine import HumanizeOptions, humanize_notes
-from humanizer.midi_io import apply_velocities_to_midi_bytes, parse_midi_bytes
+from humanizer.midi_io import (
+    apply_humanization_to_midi_bytes,
+    apply_velocities_to_midi_bytes,
+    parse_midi_bytes,
+)
+from humanizer.pedal import generate_auto_pedal
 from humanizer.presets import POP_PRESETS
 from humanizer.sample_midi import create_sample_pop_piano_midi
+from humanizer.sf2_renderer import get_soundfont, render_midi_with_sf2
 
 
 class TestMidiIoAndEngine(unittest.TestCase):
@@ -151,6 +161,145 @@ class TestAiDirector(unittest.TestCase):
         self.assertGreater(len(res.sections), 0)
 
 
+def _build_minimal_test_sf2(path: Path) -> None:
+    """Create a tiny valid stereo SoundFont 2 (.sf2) file for offline tests."""
+    sr = 44100
+    n_samples = 44100  # 1.0s decaying sine tone at C4 (MIDI 60)
+    t = np.arange(n_samples, dtype=np.float64) / sr
+    tone = (np.sin(2.0 * math.pi * 261.63 * t) * np.exp(-2.2 * t) * 16000.0).astype("<i2")
+    smpl_bytes = tone.tobytes()
+
+    def _chunk(cid: bytes, data: bytes) -> bytes:
+        pad = b"\x00" if len(data) % 2 else b""
+        return cid + struct.pack("<I", len(data)) + data + pad
+
+    def _list(ltype: bytes, body: bytes) -> bytes:
+        return _chunk(b"LIST", ltype + body)
+
+    info_list = _list(b"INFO", _chunk(b"ifil", struct.pack("<HH", 2, 1)) + _chunk(b"INAM", b"TestPiano\x00"))
+    sdta_list = _list(b"sdta", _chunk(b"smpl", smpl_bytes))
+
+    # phdr: 1 preset + EOP
+    phdr = struct.pack("<20sHHHIII", b"TestPiano\x00", 0, 0, 0, 0, 0, 0)
+    phdr += struct.pack("<20sHHHIII", b"EOP\x00", 0, 0, 1, 0, 0, 0)
+    pbag = struct.pack("<HH", 0, 0) + struct.pack("<HH", 1, 0)
+    pmod = b"\x00" * 10
+    pgen = struct.pack("<Hh", 41, 0) + struct.pack("<Hh", 0, 0)
+
+    inst = struct.pack("<20sH", b"PianoInst\x00", 0) + struct.pack("<20sH", b"EOI\x00", 2)
+    ibag = struct.pack("<HH", 0, 0) + struct.pack("<HH", 4, 0) + struct.pack("<HH", 8, 0)
+    imod = b"\x00" * 10
+    igen = (
+        # Zone 0 (Left)
+        struct.pack("<HH", 43, (127 << 8) | 0)
+        + struct.pack("<Hh", 17, -500)
+        + struct.pack("<Hh", 38, -600)
+        + struct.pack("<Hh", 53, 0)
+        # Zone 1 (Right)
+        + struct.pack("<HH", 43, (127 << 8) | 0)
+        + struct.pack("<Hh", 17, 500)
+        + struct.pack("<Hh", 38, -600)
+        + struct.pack("<Hh", 53, 0)
+        # Terminal
+        + struct.pack("<Hh", 0, 0)
+    )
+    shdr = struct.pack("<20sIIIIIBbHH", b"C4Sine\x00", 0, n_samples, 0, 0, sr, 60, 0, 0, 1)
+    shdr += struct.pack("<20sIIIIIBbHH", b"EOS\x00", 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+    pdta_body = (
+        _chunk(b"phdr", phdr)
+        + _chunk(b"pbag", pbag)
+        + _chunk(b"pmod", pmod)
+        + _chunk(b"pgen", pgen)
+        + _chunk(b"inst", inst)
+        + _chunk(b"ibag", ibag)
+        + _chunk(b"imod", imod)
+        + _chunk(b"igen", igen)
+        + _chunk(b"shdr", shdr)
+    )
+    pdta_list = _list(b"pdta", pdta_body)
+    riff_body = b"sfbk" + info_list + sdta_list + pdta_list
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(riff_body)) + riff_body)
+
+
+class TestAutoPedalAndSf2(unittest.TestCase):
+    def test_auto_pedal_smart_replace_and_remove_writeback(self) -> None:
+        dry_bytes = create_sample_pop_piano_midi(flat_velocity=90, include_pedal=False)
+        parsed_dry = parse_midi_bytes(dry_bytes)
+        self.assertEqual(len(parsed_dry.pedals), 0)
+
+        ped_res = generate_auto_pedal(
+            parsed_dry.notes,
+            parsed_dry.ticks_per_beat,
+            parsed_dry.bpm,
+            preset_id="pop_ballad",
+            existing_pedals=parsed_dry.pedals,
+            pedal_mode="smart",
+        )
+        self.assertEqual(ped_res.applied_mode, "generated")
+        self.assertGreaterEqual(len(ped_res.segments), 8)
+
+        vel_res = humanize_notes(parsed_dry.notes, HumanizeOptions(preset_id="pop_ballad"))
+        out_bytes = apply_humanization_to_midi_bytes(
+            dry_bytes,
+            parsed_dry.notes,
+            vel_res.velocities,
+            pedal_segments=ped_res.segments,
+            replace_pedals=True,
+        )
+        re_parsed = parse_midi_bytes(out_bytes)
+        self.assertEqual(len(re_parsed.pedals), len(ped_res.segments))
+        self.assertEqual(len(re_parsed.notes), len(parsed_dry.notes))
+
+        # Test remove mode strips pedals cleanly
+        rem_res = generate_auto_pedal(
+            re_parsed.notes,
+            re_parsed.ticks_per_beat,
+            re_parsed.bpm,
+            preset_id="pop_ballad",
+            existing_pedals=re_parsed.pedals,
+            pedal_mode="remove",
+        )
+        stripped = apply_humanization_to_midi_bytes(
+            out_bytes,
+            re_parsed.notes,
+            vel_res.velocities,
+            pedal_segments=rem_res.segments,
+            replace_pedals=True,
+        )
+        self.assertEqual(len(parse_midi_bytes(stripped).pedals), 0)
+
+    def test_sf2_renderer_produces_stereo_wav_and_extends_sustain_with_pedal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sf2_path = Path(tmp) / "tiny_piano.sf2"
+            _build_minimal_test_sf2(sf2_path)
+            sf = get_soundfont(str(sf2_path))
+            self.assertEqual(sf.preset_name, "TestPiano")
+            self.assertEqual(len(sf.zones), 2)
+
+            dry_bytes = create_sample_pop_piano_midi(flat_velocity=90, include_pedal=False)
+            parsed = parse_midi_bytes(dry_bytes)
+            short_notes = parsed.notes[:4]
+            vels = [95] * len(short_notes)
+
+            wav_no_pedal = render_midi_with_sf2(short_notes, vels, [], str(sf2_path))
+            with wave.open(io.BytesIO(wav_no_pedal), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 2)
+                self.assertEqual(wf.getframerate(), 44100)
+                frames_no_pedal = wf.getnframes()
+
+            pedal_seg = generate_auto_pedal(
+                short_notes, parsed.ticks_per_beat, parsed.bpm, "pop_ballad", [], "replace"
+            ).segments
+            # Stretch pedal beyond short note end to verify sustain extension
+            pedal_seg[0].end_sec = short_notes[-1].end_sec + 1.2
+            wav_with_pedal = render_midi_with_sf2(short_notes, vels, pedal_seg, str(sf2_path))
+            with wave.open(io.BytesIO(wav_with_pedal), "rb") as wf:
+                frames_with_pedal = wf.getnframes()
+
+            self.assertGreater(frames_with_pedal, frames_no_pedal)
+
+
 class TestWebServerAndCli(unittest.TestCase):
     def test_http_endpoints_end_to_end(self) -> None:
         server = create_server("127.0.0.1", 0)
@@ -187,6 +336,39 @@ class TestWebServerAndCli(unittest.TestCase):
             out_bytes = base64.b64decode(hum_data["humanized_midi_base64"])
             parsed_out = parse_midi_bytes(out_bytes)
             self.assertEqual(len(parsed_out.notes), len(sample_data["notes"]))
+            self.assertGreater(len(hum_data["pedal_info"]["segments"]), 0)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                sf2_path = Path(tmp) / "api_test.sf2"
+                _build_minimal_test_sf2(sf2_path)
+                r_insp = requests.post(
+                    f"{base}/api/sf2/inspect",
+                    json={"path": str(sf2_path)},
+                    timeout=5,
+                )
+                self.assertEqual(r_insp.status_code, 200)
+                self.assertTrue(r_insp.json()["available"])
+
+                r_render = requests.post(
+                    f"{base}/api/render",
+                    json={
+                        "sf2_path": str(sf2_path),
+                        "notes": [
+                            {
+                                "pitch": n["pitch"],
+                                "start_sec": n["start_sec"],
+                                "end_sec": n["end_sec"],
+                                "velocity": n["new_velocity"],
+                            }
+                            for n in hum_data["notes"][:6]
+                        ],
+                        "pedals": hum_data["pedal_info"]["segments"][:2],
+                    },
+                    timeout=10,
+                )
+                self.assertEqual(r_render.status_code, 200)
+                self.assertEqual(r_render.headers.get("Content-Type"), "audio/wav")
+                self.assertTrue(r_render.content.startswith(b"RIFF"))
         finally:
             server.shutdown()
             server.server_close()

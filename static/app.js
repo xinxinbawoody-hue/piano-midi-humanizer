@@ -10,22 +10,33 @@
     summary: null,
     stats: null,
     notes: [],
+    originalPedals: [],
+    humanizedPedals: [],
+    pedalInfo: null,
     aiAnalysis: null,
     seed: 42,
     debounceTimer: null,
     hoveredNote: null,
+    // Audio engine state ("sf2" | "synth")
+    audioEngine: "synth",
+    sf2Available: false,
+    sf2Path: "",
+    sf2Info: null,
+    sf2Buffers: { humanized: null, original: null },
+    sf2RenderPromises: { humanized: null, original: null },
     // WebAudio playback state
     audioCtx: null,
     masterGain: null,
-    reverbNode: null,
     isPlaying: false,
     playMode: "humanized", // "humanized" | "original"
     playStartCtxTime: 0,
+    playOffsetSec: 0,
     playCursorSec: 0,
     scheduledIndex: 0,
     schedulerId: null,
     rafId: null,
     activeVoices: [],
+    activeBufferSource: null,
   };
 
   const els = {
@@ -35,6 +46,16 @@
     metaFilename: document.getElementById("metaFilename"),
     metaPills: document.getElementById("metaPills"),
     presetList: document.getElementById("presetList"),
+    selPedalMode: document.getElementById("selPedalMode"),
+    pedalBadge: document.getElementById("pedalBadge"),
+    pedalStatusText: document.getElementById("pedalStatusText"),
+    btnEngineSf2: document.getElementById("btnEngineSf2"),
+    btnEngineSynth: document.getElementById("btnEngineSynth"),
+    sf2Panel: document.getElementById("sf2Panel"),
+    sf2Badge: document.getElementById("sf2Badge"),
+    sf2PathInput: document.getElementById("sf2PathInput"),
+    btnLoadSf2: document.getElementById("btnLoadSf2"),
+    sf2StatusText: document.getElementById("sf2StatusText"),
     btnLoadSample: document.getElementById("btnLoadSample"),
     btnDownload: document.getElementById("btnDownload"),
     btnApply: document.getElementById("btnApply"),
@@ -118,6 +139,17 @@
     return new Blob([bytes], { type: mime });
   }
 
+  function clearRenderCache() {
+    state.sf2Buffers = { humanized: null, original: null };
+    state.sf2RenderPromises = { humanized: null, original: null };
+  }
+
+  function updateEngineTabs() {
+    els.btnEngineSf2.classList.toggle("active", state.audioEngine === "sf2");
+    els.btnEngineSynth.classList.toggle("active", state.audioEngine === "synth");
+    els.sf2Panel.classList.toggle("hidden", state.audioEngine !== "sf2");
+  }
+
   function updateSliderLabels() {
     els.valBaseVel.textContent = els.rngBaseVel.value;
     els.valMelodyBoost.textContent = `+${els.rngMelodyBoost.value}`;
@@ -167,6 +199,7 @@
   function gatherOptions(sections = null) {
     const opts = {
       preset_id: state.selectedPreset,
+      pedal_mode: els.selPedalMode.value,
       base_velocity: Number(els.rngBaseVel.value),
       melody_boost: Number(els.rngMelodyBoost.value),
       inner_attenuation: Number(els.rngInnerAtten.value),
@@ -183,24 +216,43 @@
   }
 
   function applyServerResult(data, preserveSections = false) {
+    stopPlayback();
+    clearRenderCache();
+
     state.filename = data.filename || state.filename || "piano.mid";
     state.humanizedMidiBase64 = data.humanized_midi_base64;
     state.summary = data.summary;
     state.stats = data.stats;
     state.notes = data.notes || [];
+    state.originalPedals = data.original_pedals || [];
+    state.pedalInfo = data.pedal_info || null;
+    state.humanizedPedals = state.pedalInfo ? state.pedalInfo.segments || [] : [];
+
     if (!preserveSections && data.ai_analysis) {
       state.aiAnalysis = data.ai_analysis;
     }
 
     els.fileMeta.classList.remove("hidden");
     els.metaFilename.textContent = state.filename;
+    const pedalCount = state.humanizedPedals.length;
     els.metaPills.innerHTML = `
       <span class="pill">${data.summary.bpm} BPM</span>
       <span class="pill">${data.summary.time_signature} 拍</span>
       <span class="pill">${data.summary.total_bars} 小节</span>
       <span class="pill">${data.summary.note_count} 个音符</span>
+      <span class="pill">踏板 ${pedalCount} 段</span>
       <span class="pill">${formatSec(data.summary.duration_sec)}</span>
     `;
+
+    if (state.pedalInfo) {
+      els.pedalStatusText.textContent = state.pedalInfo.description;
+      els.pedalBadge.textContent =
+        state.pedalInfo.applied_mode === "generated"
+          ? `自动生成 ${pedalCount} 段`
+          : state.pedalInfo.applied_mode === "kept_existing"
+            ? `保留原踏板 ${pedalCount} 段`
+            : "无踏板";
+    }
 
     els.btnDownload.disabled = false;
     els.btnPlayHumanized.disabled = false;
@@ -331,11 +383,15 @@
       if (!resp.ok) throw new Error(data.error || "示例加载失败");
       state.originalMidiBase64 = data.original_midi_base64;
       state.selectedPreset = "pop_ballad";
+      els.selPedalMode.value = "smart";
       const preset = state.presets.find((p) => p.id === "pop_ballad");
       if (preset) applyPresetToSliders(preset);
       renderPresets();
       applyServerResult(data, false);
-      showBanner("已载入《流行抒情钢琴示例》（原版全音符机械固定力度 90）。建议先点「试听原版对比」，再切「试听拟人化版」！", "info");
+      showBanner(
+        "已载入《流行抒情钢琴示例》（原版全音符机械力度 90 且无踏板）。用 D274 音源先点「试听原版对比」，再点「试听拟人化版」感受力度+自动踏板差异！",
+        "info"
+      );
     } catch (err) {
       showBanner(err.message, "error");
     } finally {
@@ -344,21 +400,36 @@
   }
 
   // =========================================================
-  // Canvas Piano Roll + Velocity Comparison Chart
+  // Canvas Piano Roll + Sustain Pedal Lane + Velocity Chart
   // =========================================================
   function getCanvasGeometry() {
     const wrapW = Math.max(760, els.canvasWrap.clientWidth || 860);
     const totalSec = Math.max(4, state.summary ? state.summary.duration_sec : 12);
     const width = Math.max(wrapW, Math.round(totalSec * 72));
-    const height = 430;
+    const height = 460;
     const rollTop = 24;
-    const rollHeight = 232;
-    const velTop = 278;
-    const velHeight = 132;
+    const rollHeight = 224;
+    const pedalTop = 258;
+    const pedalHeight = 22;
+    const velTop = 294;
+    const velHeight = 144;
     const padLeft = 42;
     const padRight = 24;
     const plotW = width - padLeft - padRight;
-    return { width, height, rollTop, rollHeight, velTop, velHeight, padLeft, padRight, plotW, totalSec };
+    return {
+      width,
+      height,
+      rollTop,
+      rollHeight,
+      pedalTop,
+      pedalHeight,
+      velTop,
+      velHeight,
+      padLeft,
+      padRight,
+      plotW,
+      totalSec,
+    };
   }
 
   function roleColor(role, alpha = 1) {
@@ -387,11 +458,11 @@
     const pitchRange = Math.max(12, maxPitch - minPitch + 1);
     const noteH = Math.max(4.5, Math.min(11, g.rollHeight / pitchRange));
 
-    // Background grid & bar lines
+    // Background
     ctx.fillStyle = "#0b0e14";
     ctx.fillRect(0, 0, g.width, g.height);
 
-    // Subtle octave lines
+    // Octave lines
     for (let p = minPitch; p <= maxPitch; p++) {
       if (p % 12 === 0) {
         const y = g.rollTop + g.rollHeight - ((p - minPitch + 0.5) / pitchRange) * g.rollHeight;
@@ -407,7 +478,7 @@
       }
     }
 
-    // Bar markers derived from note bar_index / start_sec
+    // Bar markers
     const bpm = state.summary.bpm || 120;
     const bpb = state.notes[0] ? state.notes[0].beats_per_bar : 4;
     const barSec = (60 / bpm) * bpb;
@@ -429,11 +500,30 @@
       }
     }
 
-    // Divider & Velocity guides (32, 64, 96, 127)
+    // Pedal lane background + label
+    ctx.fillStyle = "rgba(168, 85, 247, 0.06)";
+    ctx.fillRect(g.padLeft, g.pedalTop, g.plotW, g.pedalHeight);
+    ctx.fillStyle = "#a855f7";
+    ctx.font = "10px sans-serif";
+    ctx.fillText("踏板", 8, g.pedalTop + 14);
+
+    // Draw Sustain Pedal segments
+    const activePedals =
+      state.isPlaying && state.playMode === "original" ? state.originalPedals : state.humanizedPedals;
+    activePedals.forEach((seg) => {
+      const px = g.padLeft + (seg.start_sec / g.totalSec) * g.plotW;
+      const pw = Math.max(3, ((seg.end_sec - seg.start_sec) / g.totalSec) * g.plotW);
+      ctx.fillStyle = "rgba(168, 85, 247, 0.42)";
+      ctx.fillRect(px, g.pedalTop + 4, pw, g.pedalHeight - 8);
+      ctx.strokeStyle = "rgba(192, 132, 252, 0.85)";
+      ctx.strokeRect(px, g.pedalTop + 4, pw, g.pedalHeight - 8);
+    });
+
+    // Velocity guides
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.beginPath();
-    ctx.moveTo(g.padLeft, g.velTop - 10);
-    ctx.lineTo(g.width - g.padRight, g.velTop - 10);
+    ctx.moveTo(g.padLeft, g.velTop - 7);
+    ctx.lineTo(g.width - g.padRight, g.velTop - 7);
     ctx.stroke();
 
     [32, 64, 96, 127].forEach((v) => {
@@ -447,16 +537,19 @@
       ctx.fillText(String(v), 8, y + 3);
     });
 
-    // Draw notes + velocity stems
+    // Notes + velocity stems
     state.notes.forEach((n) => {
       const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
       const w = Math.max(3, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
-      const y = g.rollTop + g.rollHeight - ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight - noteH / 2;
+      const y =
+        g.rollTop +
+        g.rollHeight -
+        ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight -
+        noteH / 2;
 
       const isHovered = state.hoveredNote && state.hoveredNote.index === n.index;
       const alpha = 0.35 + (n.new_velocity / 127) * 0.65;
 
-      // Piano roll rectangle
       ctx.fillStyle = roleColor(n.role, Math.min(1, alpha));
       ctx.fillRect(x, y, w, noteH);
       if (isHovered) {
@@ -466,13 +559,11 @@
         ctx.lineWidth = 1;
       }
 
-      // Original velocity ghost bar
       const origH = (n.original_velocity / 127) * g.velHeight;
       const origY = g.velTop + g.velHeight - origH;
       ctx.fillStyle = "rgba(148, 163, 184, 0.28)";
       ctx.fillRect(x - 1, origY, 3, origH);
 
-      // Humanized velocity bar
       const newH = (n.new_velocity / 127) * g.velHeight;
       const newY = g.velTop + g.velHeight - newH;
       ctx.fillStyle = roleColor(n.role, isHovered ? 1 : 0.9);
@@ -495,7 +586,6 @@
     }
   }
 
-  // Hover inspection on Piano Roll
   els.pianoCanvas.addEventListener("mousemove", (e) => {
     if (!state.notes.length || !state.summary) return;
     const rect = els.pianoCanvas.getBoundingClientRect();
@@ -512,12 +602,15 @@
       const n = state.notes[i];
       const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
       const w = Math.max(6, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
-      const y = g.rollTop + g.rollHeight - ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight - noteH / 2;
+      const y =
+        g.rollTop +
+        g.rollHeight -
+        ((n.pitch - minPitch + 0.5) / pitchRange) * g.rollHeight -
+        noteH / 2;
       if (mx >= x - 2 && mx <= x + w + 2 && my >= y - 4 && my <= y + noteH + 4) {
         found = n;
         break;
       }
-      // Also match velocity stem area
       if (mx >= x - 3 && mx <= x + 6 && my >= g.velTop && my <= g.velTop + g.velHeight) {
         found = n;
         break;
@@ -539,31 +632,30 @@
   });
 
   // =========================================================
-  // Expressive Pop Piano WebAudio Synthesizer (Offline Ready)
+  // Audio Playback: SF2 True Piano Sampler + Fallback Synth
   // =========================================================
   function ensureAudioContext() {
     if (!state.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioCtx();
       const master = ctx.createGain();
-      master.gain.value = 0.85;
+      master.gain.value = 0.88;
 
-      // Lightweight warm room reverb impulse
       const rate = ctx.sampleRate;
       const length = Math.floor(rate * 1.15);
       const impulse = ctx.createBuffer(2, length, rate);
       for (let ch = 0; ch < 2; ch++) {
         const data = impulse.getChannelData(ch);
         for (let i = 0; i < length; i++) {
-          data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2.8) * 0.35;
+          data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2.8) * 0.32;
         }
       }
       const convolver = ctx.createConvolver();
       convolver.buffer = impulse;
       const wetGain = ctx.createGain();
-      wetGain.gain.value = 0.24;
+      wetGain.gain.value = 0.22;
       const dryGain = ctx.createGain();
-      dryGain.gain.value = 0.92;
+      dryGain.gain.value = 0.94;
 
       dryGain.connect(master);
       convolver.connect(wetGain);
@@ -571,23 +663,73 @@
       master.connect(ctx.destination);
 
       state.audioCtx = ctx;
-      state.masterGain = { dry: dryGain, wet: convolver };
+      state.masterGain = { root: master, dry: dryGain, wet: convolver };
     }
     if (state.audioCtx.state === "suspended") {
       state.audioCtx.resume();
     }
   }
 
-  function triggerPianoNote(note, when, velocity) {
+  async function renderSf2Buffer(mode) {
+    if (state.sf2Buffers[mode]) return state.sf2Buffers[mode];
+    if (state.sf2RenderPromises[mode]) return state.sf2RenderPromises[mode];
+
+    ensureAudioContext();
+    const notesPayload = state.notes.map((n) => ({
+      pitch: n.pitch,
+      start_sec: n.start_sec,
+      end_sec: n.end_sec,
+      velocity: mode === "humanized" ? n.new_velocity : n.original_velocity,
+    }));
+    const pedalsPayload = mode === "humanized" ? state.humanizedPedals : state.originalPedals;
+
+    const promise = fetch("/api/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sf2_path: state.sf2Path,
+        notes: notesPayload,
+        pedals: pedalsPayload,
+      }),
+    })
+      .then(async (resp) => {
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.error || "SF2 渲染失败");
+        }
+        return resp.arrayBuffer();
+      })
+      .then((arr) => state.audioCtx.decodeAudioData(arr))
+      .then((audioBuf) => {
+        state.sf2Buffers[mode] = audioBuf;
+        return audioBuf;
+      })
+      .finally(() => {
+        state.sf2RenderPromises[mode] = null;
+      });
+
+    state.sf2RenderPromises[mode] = promise;
+    return promise;
+  }
+
+  function triggerSynthNote(note, when, velocity) {
     const ctx = state.audioCtx;
     const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
     const normVel = Math.max(0.05, Math.min(1, velocity / 127));
     const amp = Math.pow(normVel, 1.85) * 0.28;
-    const dur = Math.max(0.14, Math.min(3.5, note.end_sec - note.start_sec + 0.35));
+
+    const activePedals =
+      state.playMode === "original" ? state.originalPedals : state.humanizedPedals;
+    let effectiveEnd = note.end_sec;
+    for (const seg of activePedals) {
+      if (seg.start_sec <= effectiveEnd && effectiveEnd <= seg.end_sec) {
+        effectiveEnd = Math.max(effectiveEnd, seg.end_sec);
+      }
+    }
+    const dur = Math.max(0.14, Math.min(4.0, effectiveEnd - note.start_sec + 0.35));
 
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    // Hammer brightness opens up dynamically with velocity
     const brightCutoff = Math.min(12500, freq * (1.8 + 8.5 * Math.pow(normVel, 1.4)));
     filter.frequency.setValueAtTime(brightCutoff, when);
     filter.frequency.exponentialRampToValueAtTime(Math.max(220, freq * 1.5), when + Math.min(1.6, dur));
@@ -598,7 +740,6 @@
     env.gain.exponentialRampToValueAtTime(Math.max(0.0002, amp * 0.42), when + 0.16);
     env.gain.exponentialRampToValueAtTime(0.0001, when + dur);
 
-    // Warm piano harmonic pair
     const osc1 = ctx.createOscillator();
     osc1.type = "triangle";
     osc1.frequency.setValueAtTime(freq, when);
@@ -629,33 +770,109 @@
     els.btnPlayOriginal.classList.toggle("active-ab", state.isPlaying && state.playMode === "original");
   }
 
-  function stopPlayback() {
-    state.isPlaying = false;
+  function stopAudioNodesOnly() {
     clearInterval(state.schedulerId);
     cancelAnimationFrame(state.rafId);
     state.schedulerId = null;
     state.rafId = null;
+    if (state.activeBufferSource) {
+      try {
+        state.activeBufferSource.stop();
+      } catch (_) {}
+      state.activeBufferSource = null;
+    }
     state.activeVoices.forEach((osc) => {
       try {
         osc.stop();
       } catch (_) {}
     });
     state.activeVoices = [];
+  }
+
+  function stopPlayback() {
+    state.isPlaying = false;
+    stopAudioNodesOnly();
     state.playCursorSec = 0;
+    state.playOffsetSec = 0;
     state.scheduledIndex = 0;
     els.playTime.textContent = "00:00";
     updatePlayButtonStyles();
     drawCanvas();
   }
 
-  function startPlayback(mode) {
+  function startSf2BufferPlayback(audioBuf, offsetSec) {
+    stopAudioNodesOnly();
+    const ctx = state.audioCtx;
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(state.masterGain.root);
+
+    const safeOffset = Math.max(0, Math.min(audioBuf.duration - 0.05, offsetSec));
+    state.activeBufferSource = src;
+    state.playOffsetSec = safeOffset;
+    state.playStartCtxTime = ctx.currentTime;
+    state.isPlaying = true;
+    updatePlayButtonStyles();
+
+    src.start(0, safeOffset);
+
+    const tick = () => {
+      if (!state.isPlaying) return;
+      const elapsed = state.audioCtx.currentTime - state.playStartCtxTime;
+      state.playCursorSec = state.playOffsetSec + elapsed;
+      els.playTime.textContent = formatSec(state.playCursorSec);
+      drawCanvas();
+      if (state.playCursorSec >= audioBuf.duration) {
+        stopPlayback();
+        return;
+      }
+      state.rafId = requestAnimationFrame(tick);
+    };
+    state.rafId = requestAnimationFrame(tick);
+  }
+
+  async function startPlayback(mode) {
     if (!state.notes.length || !state.summary) return;
     ensureAudioContext();
 
-    // Allow hot A/B switching while already playing!
+    if (state.audioEngine === "sf2" && state.sf2Available) {
+      const targetBtn = mode === "humanized" ? els.btnPlayHumanized : els.btnPlayOriginal;
+      const origLabel = targetBtn.textContent;
+      const resumeSec = state.isPlaying ? state.playCursorSec : 0;
+
+      try {
+        if (!state.sf2Buffers[mode]) {
+          targetBtn.disabled = true;
+          targetBtn.textContent = "⏳ D274 渲染中...";
+        }
+        const buf = await renderSf2Buffer(mode);
+        state.playMode = mode;
+        startSf2BufferPlayback(buf, resumeSec);
+        showBanner(
+          mode === "humanized"
+            ? `正在播放：🎹 ${state.sf2Info?.name || "SF2"} 拟人化版（含自动延音踏板）`
+            : `正在播放：🤖 ${state.sf2Info?.name || "SF2"} 原版对比`,
+          "info"
+        );
+        // Pre-warm the other A/B buffer silently in background for instant switching
+        const otherMode = mode === "humanized" ? "original" : "humanized";
+        if (!state.sf2Buffers[otherMode]) {
+          renderSf2Buffer(otherMode).catch(() => {});
+        }
+      } catch (err) {
+        showBanner(`SF2 音频渲染出错（已可切回轻量合成试听）：${err.message}`, "error");
+      } finally {
+        targetBtn.disabled = false;
+        targetBtn.textContent = origLabel;
+      }
+      return;
+    }
+
+    // Fallback: lightweight built-in WebAudio synth
     if (state.isPlaying) {
       state.playMode = mode;
       updatePlayButtonStyles();
+      drawCanvas();
       showBanner(
         mode === "humanized" ? "正在实时切换至：✨ 拟人化力度" : "正在实时切换至：🤖 原版力度对比",
         "info"
@@ -679,11 +896,11 @@
         if (n.start_sec > nowOffset + lookaheadSec) break;
         if (n.start_sec >= nowOffset - 0.05) {
           const vel = state.playMode === "humanized" ? n.new_velocity : n.original_velocity;
-          triggerPianoNote(n, state.playStartCtxTime + n.start_sec, vel);
+          triggerSynthNote(n, state.playStartCtxTime + n.start_sec, vel);
         }
         state.scheduledIndex++;
       }
-      if (nowOffset >= state.summary.duration_sec + 0.4) {
+      if (nowOffset >= state.summary.duration_sec + 0.5) {
         stopPlayback();
       }
     }, 35);
@@ -696,6 +913,63 @@
       state.rafId = requestAnimationFrame(tick);
     };
     state.rafId = requestAnimationFrame(tick);
+  }
+
+  // =========================================================
+  // SF2 SoundFont Status & Loader
+  // =========================================================
+  function applySf2Status(data) {
+    if (data.available && data.info) {
+      state.sf2Available = true;
+      state.sf2Info = data.info;
+      state.sf2Path = data.info.path;
+      state.audioEngine = "sf2";
+      els.sf2PathInput.value = data.info.path;
+      els.sf2Badge.textContent = "已加载";
+      els.sf2Badge.style.color = "#8ce99a";
+      els.sf2StatusText.textContent = `✅ ${data.info.name}（${data.info.size_mb} MB · ${data.info.sample_count} 个采样 · 预置 ${data.info.preset_name}）`;
+    } else {
+      state.sf2Available = false;
+      state.sf2Info = null;
+      state.audioEngine = "synth";
+      if (data.default_path && !els.sf2PathInput.value) {
+        els.sf2PathInput.value = data.default_path;
+      }
+      els.sf2Badge.textContent = "未加载";
+      els.sf2Badge.style.color = "#94a3b8";
+      els.sf2StatusText.textContent = data.error
+        ? `未加载 SF2（${data.error}），当前将使用内置轻量合成试听。`
+        : "未找到默认 SF2 音源，当前使用内置轻量合成试听。";
+    }
+    clearRenderCache();
+    updateEngineTabs();
+  }
+
+  async function inspectCustomSf2() {
+    const pathVal = els.sf2PathInput.value.trim();
+    if (!pathVal) return;
+    els.btnLoadSf2.disabled = true;
+    els.btnLoadSf2.textContent = "加载中...";
+    try {
+      const resp = await fetch("/api/sf2/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: pathVal }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        applySf2Status({ available: false, error: data.error });
+        showBanner(`加载音源失败：${data.error}`, "error");
+      } else {
+        applySf2Status(data);
+        showBanner(`成功挂载真钢琴音源：${data.info.name}`, "info");
+      }
+    } catch (err) {
+      showBanner(`加载音源失败：${err.message}`, "error");
+    } finally {
+      els.btnLoadSf2.disabled = false;
+      els.btnLoadSf2.textContent = "加载";
+    }
   }
 
   // =========================================================
@@ -734,6 +1008,29 @@
       scheduleAutoHumanize();
     });
   });
+
+  els.selPedalMode.addEventListener("change", () => {
+    if (state.originalMidiBase64) {
+      runHumanize({ useAi: false, keepExistingSections: true });
+    }
+  });
+
+  els.btnEngineSf2.addEventListener("click", () => {
+    stopPlayback();
+    state.audioEngine = "sf2";
+    updateEngineTabs();
+    if (!state.sf2Available && els.sf2PathInput.value.trim()) {
+      inspectCustomSf2();
+    }
+  });
+
+  els.btnEngineSynth.addEventListener("click", () => {
+    stopPlayback();
+    state.audioEngine = "synth";
+    updateEngineTabs();
+  });
+
+  els.btnLoadSf2.addEventListener("click", inspectCustomSf2);
 
   els.btnApply.addEventListener("click", () => runHumanize({ useAi: false, keepExistingSections: true }));
   els.btnRandomSeed.addEventListener("click", () => {
@@ -784,17 +1081,23 @@
   async function init() {
     updateSliderLabels();
     try {
-      const resp = await fetch("/api/presets");
-      const data = await resp.json();
-      state.presets = data.presets || [];
+      const [presetsResp, sf2Resp] = await Promise.all([
+        fetch("/api/presets"),
+        fetch("/api/sf2/status"),
+      ]);
+      const presetsData = await presetsResp.json();
+      state.presets = presetsData.presets || [];
       const first = state.presets.find((p) => p.id === state.selectedPreset) || state.presets[0];
       if (first) {
         state.selectedPreset = first.id;
         applyPresetToSliders(first);
       }
       renderPresets();
+
+      const sf2Data = await sf2Resp.json();
+      applySf2Status(sf2Data);
     } catch (err) {
-      showBanner(`初始化预设失败：${err.message}`, "error");
+      showBanner(`初始化失败：${err.message}`, "error");
     }
   }
 

@@ -50,7 +50,47 @@
 
         <section class="card">
           <div class="card-header-row">
-            <div class="card-title">3. 演奏手感微调</div>
+            <div class="card-title">3. 自动延音踏板 (CC64)</div>
+            <span id="pedalBadge" class="badge-optional">智能切分踏板</span>
+          </div>
+          <label class="field-label">
+            <span>踏板处理模式</span>
+            <select id="selPedalMode" class="select-input">
+              <option value="smart" selected>智能补全（原曲无踏板时自动加）</option>
+              <option value="replace">强制重编流行踏板（覆盖原曲踏板）</option>
+              <option value="keep">仅保留原曲踏板（不做修改）</option>
+              <option value="remove">清除全部踏板（干音模式）</option>
+            </select>
+          </label>
+          <p id="pedalStatusText" class="ai-tip" style="margin-top: 8px;">
+            将按流行和声换拍与低音走向自动添加切分延音踏板，避免低音浑浊。
+          </p>
+        </section>
+
+        <section class="card">
+          <div class="card-header-row">
+            <div class="card-title">4. 试听钢琴音源</div>
+            <span id="sf2Badge" class="analysis-badge">检测中...</span>
+          </div>
+          <div class="audio-engine-tabs">
+            <button id="btnEngineSf2" type="button" class="engine-tab active">🎹 SF2 真钢琴采样</button>
+            <button id="btnEngineSynth" type="button" class="engine-tab">⚡ 内置轻量合成</button>
+          </div>
+          <div id="sf2Panel" class="sf2-panel">
+            <label class="field-label">
+              <span>本地 SF2 音源文件路径</span>
+              <div class="sf2-input-row">
+                <input id="sf2PathInput" type="text" placeholder="C:\Woody\钢琴谱\D274 V4\D274 V4.sf2" />
+                <button id="btnLoadSf2" class="btn btn-secondary btn-sm" type="button">加载</button>
+              </div>
+            </label>
+            <p id="sf2StatusText" class="ai-tip" style="margin-top: 6px;">正在检测默认音源...</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header-row">
+            <div class="card-title">5. 演奏手感微调</div>
             <label class="auto-apply-toggle">
               <input type="checkbox" id="chkAutoApply" checked />
               <span>实时生效</span>
@@ -176,6 +216,7 @@
             <span class="legend-item"><i class="dot dot-melody"></i>主旋律</span>
             <span class="legend-item"><i class="dot dot-inner"></i>伴奏/和弦</span>
             <span class="legend-item"><i class="dot dot-bass"></i>低音根音</span>
+            <span class="legend-item"><i class="dot dot-pedal"></i>延音踏板 (CC64)</span>
             <span class="legend-item"><i class="dot dot-orig"></i>原版力度虚影</span>
           </div>
         </div>

@@ -654,3 +654,53 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+.select-input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: inherit;
+  width: 100%;
+}
+
+.audio-engine-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.engine-tab {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.engine-tab.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(245, 176, 65, 0.1);
+}
+
+.sf2-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.sf2-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dot-pedal {
+  background: #a855f7;
+}
