@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>流行钢琴 MIDI 力度拟人化工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">🎹</div>
+        <div>
+          <h1>流行钢琴 MIDI 力度拟人化工作台</h1>
+          <p class="subtitle">上传钢琴 MIDI → 声部分离与乐句呼吸建模 → 网页 A/B 试听对比 → 导出工程级力度</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnLoadSample" class="btn btn-secondary" type="button">
+          ✨ 载入示例曲目 (机械力度90)
+        </button>
+        <button id="btnDownload" class="btn btn-primary" type="button" disabled>
+          ⬇ 下载拟人化 MIDI
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 左侧控制栏 -->
+      <aside class="sidebar">
+        <section class="card upload-card">
+          <div class="card-title">1. 导入钢琴 MIDI</div>
+          <label id="dropZone" class="drop-zone" for="fileInput">
+            <input id="fileInput" type="file" accept=".mid,.midi" hidden />
+            <div class="drop-icon">🎼</div>
+            <div class="drop-text">拖拽 <code>.mid / .midi</code> 到这里，或点击选择文件</div>
+            <div class="drop-hint">所有处理均在你的本地电脑运行，原曲速度/踏板/轨数完整保留</div>
+          </label>
+          <div id="fileMeta" class="file-meta hidden">
+            <div class="meta-name" id="metaFilename">-</div>
+            <div class="meta-pills" id="metaPills"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">2. 选择流行钢琴预设</div>
+          <div id="presetList" class="preset-list"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header-row">
+            <div class="card-title">3. 演奏手感微调</div>
+            <label class="auto-apply-toggle">
+              <input type="checkbox" id="chkAutoApply" checked />
+              <span>实时生效</span>
+            </label>
+          </div>
+          <div class="sliders-grid">
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>基准力度</span>
+                <strong id="valBaseVel">74</strong>
+              </div>
+              <input id="rngBaseVel" type="range" min="45" max="105" step="1" value="74" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>主旋律突出 (右手歌唱)</span>
+                <strong id="valMelodyBoost">+15</strong>
+              </div>
+              <input id="rngMelodyBoost" type="range" min="0" max="28" step="1" value="15" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>伴奏内声部柔化</span>
+                <strong id="valInnerAtten">11</strong>
+              </div>
+              <input id="rngInnerAtten" type="range" min="0" max="24" step="1" value="11" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>乐句呼吸起伏深度</span>
+                <strong id="valPhraseDepth">13</strong>
+              </div>
+              <input id="rngPhraseDepth" type="range" min="0" max="26" step="1" value="13" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>流行节拍律动感</span>
+                <strong id="valGroove">6.5</strong>
+              </div>
+              <input id="rngGroove" type="range" min="0" max="16" step="0.5" value="6.5" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>拟人微波动 (防机械)</span>
+                <strong id="valJitter">3.2</strong>
+              </div>
+              <input id="rngJitter" type="range" min="0" max="8" step="0.2" value="3.2" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label">
+                <span>保留原版力度比例</span>
+                <strong id="valOrigBlend">15%</strong>
+              </div>
+              <input id="rngOrigBlend" type="range" min="0" max="80" step="5" value="15" />
+            </div>
+          </div>
+          <div class="control-actions">
+            <button id="btnRandomSeed" class="btn btn-ghost btn-sm" type="button">🎲 换一种手感细节</button>
+            <button id="btnApply" class="btn btn-secondary btn-sm" type="button">立即应用</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <details id="aiDetails">
+            <summary class="ai-summary">
+              <span>🤖 AI 乐句导演（可选进阶）</span>
+              <span class="badge-optional">无需 Key 也可用</span>
+            </summary>
+            <div class="ai-body">
+              <p class="ai-tip">
+                不填 API Key 时，软件会自动使用内置「本地智能分段分析」。如果你有 DeepSeek / OpenAI / 本地 Ollama 等接口，填入后可以让 AI 读懂整首曲子的前奏、主歌、副歌情绪并指挥力度编排。
+              </p>
+              <div class="ai-quick-providers">
+                <button type="button" class="chip-btn" data-provider="deepseek">DeepSeek</button>
+                <button type="button" class="chip-btn" data-provider="openai">OpenAI</button>
+                <button type="button" class="chip-btn" data-provider="ollama">本地 Ollama</button>
+              </div>
+              <label class="field-label">
+                <span>接口地址 (Base URL)</span>
+                <input id="aiBaseUrl" type="text" value="https://api.deepseek.com/v1" placeholder="https://api.deepseek.com/v1" />
+              </label>
+              <label class="field-label">
+                <span>模型名称 (Model)</span>
+                <input id="aiModel" type="text" value="deepseek-chat" placeholder="deepseek-chat" />
+              </label>
+              <label class="field-label">
+                <span>API Key (仅在本次请求使用，不落盘保存)</span>
+                <input id="aiApiKey" type="password" placeholder="sk-... (本地 Ollama 可留空)" />
+              </label>
+              <label class="field-label">
+                <span>演奏情绪要求 (可选)</span>
+                <textarea id="aiMoodPrompt" rows="2" placeholder="例如：主歌温柔倾诉，第二遍副歌推向高潮，结尾渐弱留白"></textarea>
+              </label>
+              <button id="btnRunAi" class="btn btn-primary btn-full" type="button">
+                🧠 运行 AI 乐句分析并重排力度
+              </button>
+            </div>
+          </details>
+        </section>
+      </aside>
+
+      <!-- 右侧可视化与试听主区 -->
+      <section class="stage">
+        <div id="statusBanner" class="status-banner hidden"></div>
+
+        <!-- 试听播放条 -->
+        <div class="card player-bar">
+          <div class="player-controls">
+            <button id="btnPlayHumanized" class="btn btn-play active-mode" type="button" disabled>
+              ▶ 试听拟人化版
+            </button>
+            <button id="btnPlayOriginal" class="btn btn-secondary" type="button" disabled>
+              ▶ 试听原版对比
+            </button>
+            <button id="btnStop" class="btn btn-ghost" type="button" disabled>
+              ⏹ 停止
+            </button>
+            <div class="time-readout">
+              <span id="playTime">00:00</span> / <span id="totalTime">00:00</span>
+            </div>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><i class="dot dot-melody"></i>主旋律</span>
+            <span class="legend-item"><i class="dot dot-inner"></i>伴奏/和弦</span>
+            <span class="legend-item"><i class="dot dot-bass"></i>低音根音</span>
+            <span class="legend-item"><i class="dot dot-orig"></i>原版力度虚影</span>
+          </div>
+        </div>
+
+        <!-- 钢琴卷帘与力度柱状图 -->
+        <div class="card canvas-card">
+          <div class="canvas-header">
+            <span>钢琴卷帘窗 (Piano Roll) & 逐音符力度对比图</span>
+            <span id="hoverInfo" class="hover-info">将鼠标悬停在音符上可查看原力度与新力度</span>
+          </div>
+          <div id="canvasEmpty" class="canvas-empty">
+            <div class="empty-art">🎵</div>
+            <p>还没有载入 MIDI 文件</p>
+            <p class="empty-sub">点击右上角 <strong>「载入示例曲目」</strong> 立即体验，或从左侧拖入你的流行钢琴 <code>.mid</code> 文件</p>
+          </div>
+          <div id="canvasWrap" class="canvas-wrap hidden">
+            <canvas id="pianoCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- 数据对比与乐段解析 -->
+        <div class="bottom-grid">
+          <div class="card">
+            <div class="card-title">力度动态对比统计</div>
+            <div id="statsGrid" class="stats-grid">
+              <div class="stat-box"><span class="stat-k">原版力度范围</span><strong class="stat-v">-</strong></div>
+              <div class="stat-box"><span class="stat-k">拟人化范围</span><strong class="stat-v">-</strong></div>
+              <div class="stat-box"><span class="stat-k">主旋律均值</span><strong class="stat-v">-</strong></div>
+              <div class="stat-box"><span class="stat-k">伴奏内声部均值</span><strong class="stat-v">-</strong></div>
+              <div class="stat-box"><span class="stat-k">低音根音均值</span><strong class="stat-v">-</strong></div>
+              <div class="stat-box"><span class="stat-k">动态丰富度 (标准差)</span><strong class="stat-v">-</strong></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-row">
+              <div class="card-title">乐句段落动态导演</div>
+              <span id="analysisBadge" class="analysis-badge">等待分析</span>
+            </div>
+            <p id="analysisComment" class="analysis-comment">载入 MIDI 后将自动分析曲式与段落起伏。</p>
+            <div id="sectionList" class="section-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

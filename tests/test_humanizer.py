@@ -1,0 +1,217 @@
+"""Unit and integration tests for Pop Piano MIDI Humanizer."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import mido
+import requests
+
+from app import create_server
+from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
+from humanizer.engine import HumanizeOptions, humanize_notes
+from humanizer.midi_io import apply_velocities_to_midi_bytes, parse_midi_bytes
+from humanizer.presets import POP_PRESETS
+from humanizer.sample_midi import create_sample_pop_piano_midi
+
+
+class TestMidiIoAndEngine(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sample_bytes = create_sample_pop_piano_midi(flat_velocity=90)
+        self.parsed = parse_midi_bytes(self.sample_bytes)
+
+    def test_sample_midi_parses_with_expected_metadata(self) -> None:
+        self.assertGreater(len(self.parsed.notes), 80)
+        self.assertAlmostEqual(self.parsed.bpm, 76.0, places=1)
+        self.assertEqual(self.parsed.time_signature, "4/4")
+        self.assertEqual(self.parsed.total_bars, 8)
+        self.assertTrue(all(n.velocity == 90 for n in self.parsed.notes))
+
+    def test_humanize_separates_melody_above_inner_accompaniment(self) -> None:
+        sections = analyze_sections_locally(self.parsed).sections
+        result = humanize_notes(
+            self.parsed.notes,
+            HumanizeOptions(preset_id="pop_ballad", seed=42, sections=sections),
+        )
+        self.assertEqual(len(result.velocities), len(self.parsed.notes))
+        self.assertTrue(all(1 <= v <= 127 for v in result.velocities))
+        self.assertGreater(result.stats["melody_avg"], result.stats["inner_avg"])
+        self.assertGreater(result.stats["humanized_std"], 5.0)
+
+    def test_all_pop_presets_produce_valid_distinct_outputs(self) -> None:
+        means = {}
+        for preset_id in POP_PRESETS:
+            res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id=preset_id, seed=7))
+            self.assertEqual(len(res.velocities), len(self.parsed.notes))
+            self.assertGreaterEqual(min(res.velocities), 1)
+            self.assertLessEqual(max(res.velocities), 127)
+            means[preset_id] = res.stats["humanized_avg"]
+        # Pop chorus should generally be louder than pop ballad
+        self.assertGreater(means["pop_chorus"], means["pop_ballad"])
+
+    def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
+        res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
+        out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)
+
+        orig_mid = mido.MidiFile(file=io.BytesIO(self.sample_bytes))
+        new_mid = mido.MidiFile(file=io.BytesIO(out_bytes))
+
+        self.assertEqual(len(orig_mid.tracks), len(new_mid.tracks))
+        self.assertEqual(orig_mid.ticks_per_beat, new_mid.ticks_per_beat)
+
+        orig_cc64 = [m for t in orig_mid.tracks for m in t if m.type == "control_change" and m.control == 64]
+        new_cc64 = [m for t in new_mid.tracks for m in t if m.type == "control_change" and m.control == 64]
+        self.assertEqual(len(orig_cc64), len(new_cc64))
+        self.assertGreater(len(new_cc64), 0)
+
+        re_parsed = parse_midi_bytes(out_bytes)
+        self.assertEqual(len(re_parsed.notes), len(self.parsed.notes))
+        self.assertEqual([n.start_tick for n in re_parsed.notes], [n.start_tick for n in self.parsed.notes])
+        self.assertEqual([n.velocity for n in re_parsed.notes], res.velocities)
+
+
+class TestAiDirector(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sample_bytes = create_sample_pop_piano_midi(flat_velocity=90)
+        self.parsed = parse_midi_bytes(self.sample_bytes)
+
+    def test_ai_director_mocked_llm_response(self) -> None:
+        mock_payload = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "overall_comment": "前四小节温柔铺垫，后四小节副歌抬升。",
+                                "recommended_preset": "pop_ballad",
+                                "sections": [
+                                    {
+                                        "start_bar": 1,
+                                        "end_bar": 4,
+                                        "label": "主歌",
+                                        "energy_offset": -4,
+                                        "dynamic_curve": "arch",
+                                        "intensity": 1.0,
+                                        "notes": "轻柔诉说",
+                                    },
+                                    {
+                                        "start_bar": 5,
+                                        "end_bar": 8,
+                                        "label": "副歌",
+                                        "energy_offset": 6,
+                                        "dynamic_curve": "climax",
+                                        "intensity": 1.2,
+                                        "notes": "情绪推高",
+                                    },
+                                ],
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+
+        class FakeResp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self):
+                return mock_payload
+
+        with patch("humanizer.ai_director.requests.post", return_value=FakeResp()):
+            res = analyze_sections_with_ai(
+                self.parsed,
+                "pop_ballad",
+                AiConfig(base_url="https://api.example.com/v1", api_key="test-key", model="test-model"),
+            )
+        self.assertEqual(res.mode, "llm")
+        self.assertEqual(len(res.sections), 2)
+        self.assertEqual(res.sections[0].start_bar, 0)
+        self.assertEqual(res.sections[1].end_bar, 7)
+        self.assertIsNone(res.warning)
+
+    def test_ai_director_falls_back_gracefully_on_network_error(self) -> None:
+        with patch("humanizer.ai_director.requests.post", side_effect=RuntimeError("offline")):
+            res = analyze_sections_with_ai(
+                self.parsed,
+                "pop_ballad",
+                AiConfig(base_url="https://api.example.com/v1", api_key="test-key", model="test-model"),
+            )
+        self.assertEqual(res.mode, "local_heuristic")
+        self.assertTrue(res.warning)
+        self.assertGreater(len(res.sections), 0)
+
+
+class TestWebServerAndCli(unittest.TestCase):
+    def test_http_endpoints_end_to_end(self) -> None:
+        server = create_server("127.0.0.1", 0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            r_home = requests.get(f"{base}/", timeout=5)
+            self.assertEqual(r_home.status_code, 200)
+            self.assertIn("流行钢琴 MIDI 力度拟人化工作台", r_home.text)
+
+            r_presets = requests.get(f"{base}/api/presets", timeout=5)
+            self.assertEqual(r_presets.status_code, 200)
+            self.assertEqual(len(r_presets.json()["presets"]), len(POP_PRESETS))
+
+            r_sample = requests.get(f"{base}/api/sample", timeout=5)
+            self.assertEqual(r_sample.status_code, 200)
+            sample_data = r_sample.json()
+            self.assertGreater(len(sample_data["notes"]), 80)
+
+            r_hum = requests.post(
+                f"{base}/api/humanize",
+                json={
+                    "filename": "test.mid",
+                    "midi_base64": sample_data["original_midi_base64"],
+                    "options": {"preset_id": "pop_rnb", "melody_boost": 18},
+                    "use_ai": False,
+                },
+                timeout=5,
+            )
+            self.assertEqual(r_hum.status_code, 200)
+            hum_data = r_hum.json()
+            out_bytes = base64.b64decode(hum_data["humanized_midi_base64"])
+            parsed_out = parse_midi_bytes(out_bytes)
+            self.assertEqual(len(parsed_out.notes), len(sample_data["notes"]))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_cli_processes_single_file(self) -> None:
+        root_dir = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            in_mid = tmp_path / "flat_demo.mid"
+            out_mid = tmp_path / "flat_demo_out.mid"
+            in_mid.write_bytes(create_sample_pop_piano_midi(flat_velocity=90))
+
+            proc = subprocess.run(
+                [sys.executable, str(root_dir / "cli.py"), str(in_mid), "-o", str(out_mid), "-p", "pop_ballad"],
+                cwd=str(root_dir),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertTrue(out_mid.exists())
+            parsed_out = parse_midi_bytes(out_mid.read_bytes())
+            velocities = [n.velocity for n in parsed_out.notes]
+            self.assertGreater(max(velocities) - min(velocities), 15)
+
+
+if __name__ == "__main__":
+    unittest.main()

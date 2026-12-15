@@ -1,0 +1,487 @@
+"""Pop Piano MIDI velocity humanization engine."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .midi_io import NoteEvent
+from .presets import PopPreset, get_preset
+
+
+@dataclass
+class SectionDirective:
+    """Dynamic shaping directive for a bar range (from local analyzer or AI)."""
+
+    start_bar: int
+    end_bar: int
+    label: str = "乐段"
+    energy_offset: float = 0.0
+    dynamic_curve: str = "arch"  # arch | crescendo | decrescendo | steady | climax
+    intensity: float = 1.0
+    notes: str = ""
+
+    def to_dict(self) -> Dict[str, object]:
+        return asdict(self)
+
+
+@dataclass
+class HumanizeOptions:
+    """User-tunable parameters for Pop Piano humanization."""
+
+    preset_id: str = "pop_ballad"
+    base_velocity: Optional[int] = None
+    melody_boost: Optional[float] = None
+    bass_boost: Optional[float] = None
+    inner_attenuation: Optional[float] = None
+    phrase_depth: Optional[float] = None
+    groove_strength: Optional[float] = None
+    arpeggio_smoothing: Optional[float] = None
+    human_jitter: Optional[float] = None
+    original_blend: Optional[float] = None
+    min_velocity: Optional[int] = None
+    max_velocity: Optional[int] = None
+    backbeat_accent: Optional[float] = None
+    subdivision_softness: Optional[float] = None
+    seed: int = 42
+    sections: List[SectionDirective] = field(default_factory=list)
+
+    def resolved(self) -> PopPreset:
+        """Merge explicit overrides on top of the selected preset."""
+        p = get_preset(self.preset_id)
+        return PopPreset(
+            id=p.id,
+            name=p.name,
+            subtitle=p.subtitle,
+            description=p.description,
+            base_velocity=p.base_velocity if self.base_velocity is None else int(self.base_velocity),
+            melody_boost=p.melody_boost if self.melody_boost is None else float(self.melody_boost),
+            bass_boost=p.bass_boost if self.bass_boost is None else float(self.bass_boost),
+            inner_attenuation=(
+                p.inner_attenuation if self.inner_attenuation is None else float(self.inner_attenuation)
+            ),
+            phrase_depth=p.phrase_depth if self.phrase_depth is None else float(self.phrase_depth),
+            groove_strength=p.groove_strength if self.groove_strength is None else float(self.groove_strength),
+            arpeggio_smoothing=(
+                p.arpeggio_smoothing if self.arpeggio_smoothing is None else float(self.arpeggio_smoothing)
+            ),
+            human_jitter=p.human_jitter if self.human_jitter is None else float(self.human_jitter),
+            original_blend=p.original_blend if self.original_blend is None else float(self.original_blend),
+            min_velocity=p.min_velocity if self.min_velocity is None else int(self.min_velocity),
+            max_velocity=p.max_velocity if self.max_velocity is None else int(self.max_velocity),
+            backbeat_accent=p.backbeat_accent if self.backbeat_accent is None else float(self.backbeat_accent),
+            subdivision_softness=(
+                p.subdivision_softness if self.subdivision_softness is None else float(self.subdivision_softness)
+            ),
+        )
+
+
+@dataclass
+class NoteHumanizeDetail:
+    index: int
+    role: str
+    phrase_id: int
+    original_velocity: int
+    new_velocity: int
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "index": self.index,
+            "role": self.role,
+            "phrase_id": self.phrase_id,
+            "original_velocity": self.original_velocity,
+            "new_velocity": self.new_velocity,
+        }
+
+
+@dataclass
+class HumanizeResult:
+    """Output of the humanization pass."""
+
+    velocities: List[int]
+    details: List[NoteHumanizeDetail]
+    stats: Dict[str, object]
+    effective_params: Dict[str, object]
+
+
+def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
+    """Classify each note as 'melody', 'bass', or 'inner', and return simultaneous chord sizes."""
+    n_count = len(notes)
+    if n_count == 0:
+        return [], []
+
+    roles = ["inner"] * n_count
+    chord_sizes = [1] * n_count
+    beats = np.array([n.start_beat for n in notes], dtype=np.float64)
+    ends = np.array([n.start_beat + min(n.duration_beats, 3.0) for n in notes], dtype=np.float64)
+    pitches = np.array([n.pitch for n in notes], dtype=np.int32)
+
+    for i, note in enumerate(notes):
+        b = beats[i]
+        # Simultaneous onset group (chord hit / spread within 0.08 beats)
+        onset_mask = np.abs(beats - b) <= 0.08
+        onset_indices = np.where(onset_mask)[0]
+        chord_sizes[i] = int(len(onset_indices))
+
+        # Active texture window: notes sounding now or attacked nearby
+        active_mask = (beats <= b + 0.08) & (ends >= b - 0.02)
+        active_pitches = pitches[active_mask]
+        if len(active_pitches) == 0:
+            active_pitches = np.array([note.pitch])
+
+        top_active = int(np.max(active_pitches))
+        bottom_active = int(np.min(active_pitches))
+        pitch_span = top_active - bottom_active
+
+        # Local accompaniment context within +-1.25 beats
+        ctx_mask = np.abs(beats - b) <= 1.25
+        ctx_pitches = pitches[ctx_mask]
+        ctx_median = float(np.median(ctx_pitches)) if len(ctx_pitches) else float(note.pitch)
+
+        is_top_of_onset = note.pitch == int(np.max(pitches[onset_indices]))
+        is_bottom_of_onset = note.pitch == int(np.min(pitches[onset_indices]))
+
+        if len(active_pitches) == 1:
+            # Solo single note line
+            if note.pitch >= 58 or note.pitch >= ctx_median:
+                roles[i] = "melody"
+            else:
+                roles[i] = "bass"
+        elif note.pitch >= top_active - 1 and is_top_of_onset and (note.pitch >= 60 or pitch_span >= 7):
+            roles[i] = "melody"
+        elif is_bottom_of_onset and note.pitch <= bottom_active + 1 and note.pitch <= 57 and pitch_span >= 5:
+            roles[i] = "bass"
+        elif is_top_of_onset and pitch_span >= 10 and note.pitch >= ctx_median + 3:
+            roles[i] = "melody"
+        else:
+            roles[i] = "inner"
+
+    return roles, chord_sizes
+
+
+def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[int]:
+    """Group notes into musical phrases based on rests, melody gaps, and 4-bar boundaries."""
+    if not notes:
+        return []
+
+    phrase_ids = [0] * len(notes)
+    current_phrase = 0
+    last_melody_end = notes[0].start_beat + notes[0].duration_beats
+    phrase_start_bar = notes[0].bar_index
+
+    for i in range(1, len(notes)):
+        prev = notes[i - 1]
+        cur = notes[i]
+        gap = cur.start_beat - prev.start_beat
+        melody_gap = cur.start_beat - last_melody_end if roles[i] == "melody" else 0.0
+        bars_in_phrase = cur.bar_index - phrase_start_bar
+
+        should_split = (
+            gap >= 1.75
+            or (roles[i] == "melody" and melody_gap >= 1.5 and bars_in_phrase >= 2)
+            or (bars_in_phrase >= 4 and cur.beat_in_bar < 0.25 and roles[i] in ("melody", "bass"))
+        )
+        if should_split:
+            current_phrase += 1
+            phrase_start_bar = cur.bar_index
+
+        phrase_ids[i] = current_phrase
+        if roles[i] == "melody":
+            last_melody_end = max(last_melody_end, cur.start_beat + cur.duration_beats)
+
+    return phrase_ids
+
+
+def _phrase_envelope(
+    notes: Sequence[NoteEvent], phrase_ids: Sequence[int], phrase_depth: float
+) -> np.ndarray:
+    """Compute expressive arch / contour shaping within each phrase."""
+    n_count = len(notes)
+    env = np.zeros(n_count, dtype=np.float64)
+    if n_count == 0 or phrase_depth <= 0:
+        return env
+
+    phrase_groups: Dict[int, List[int]] = {}
+    for idx, pid in enumerate(phrase_ids):
+        phrase_groups.setdefault(pid, []).append(idx)
+
+    for indices in phrase_groups.values():
+        start_b = notes[indices[0]].start_beat
+        end_b = max(notes[i].start_beat for i in indices)
+        span = max(0.5, end_b - start_b)
+
+        pitches = np.array([notes[i].pitch for i in indices], dtype=np.float64)
+        p_min = float(np.min(pitches))
+        p_max = float(np.max(pitches))
+        p_span = max(1.0, p_max - p_min)
+
+        # Peak position tends toward the highest pitch or ~62% of phrase
+        peak_idx = int(np.argmax(pitches))
+        peak_t = (notes[indices[peak_idx]].start_beat - start_b) / span
+        peak_t = 0.45 + 0.30 * min(1.0, max(0.0, peak_t))
+
+        for idx in indices:
+            t = (notes[idx].start_beat - start_b) / span
+            # Skewed sine arch peaking near peak_t
+            if t <= peak_t:
+                phase = 0.5 * math.pi * (t / max(0.05, peak_t))
+            else:
+                phase = 0.5 * math.pi * (1.0 + (t - peak_t) / max(0.05, 1.0 - peak_t))
+            arch = math.sin(phase)  # 0 -> 1 -> 0
+            # Center around 0 (-0.45 at start/end, +0.55 at peak)
+            arch_delta = (arch - 0.45) * phrase_depth
+
+            # Subtle pitch height expression within phrase
+            pitch_norm = (notes[idx].pitch - p_min) / p_span
+            contour_delta = (pitch_norm - 0.5) * (phrase_depth * 0.28)
+            env[idx] = arch_delta + contour_delta
+
+    return env
+
+
+def _groove_offset(note: NoteEvent, params: PopPreset) -> float:
+    """Apply Pop Piano meter accents (strong beat, backbeat 2/4, soft subdivisions)."""
+    b = note.beat_in_bar
+    bpb = note.beats_per_bar
+    gs = params.groove_strength
+
+    # Fractional distance from nearest quarter-note beat
+    frac = abs(b - round(b))
+    is_on_beat = frac <= 0.08
+    is_eighth = abs((b * 2.0) - round(b * 2.0)) <= 0.10 and not is_on_beat
+
+    if not is_on_beat:
+        if is_eighth:
+            return -params.subdivision_softness * 0.65
+        return -params.subdivision_softness
+
+    nearest_beat = int(round(b)) % max(1, int(round(bpb)))
+    if nearest_beat == 0:
+        return gs * 0.75
+    if abs(bpb - 4.0) < 0.2:
+        if nearest_beat == 2:
+            return gs * 0.30
+        # Beats 2 and 4 (index 1 and 3) carry Pop backbeat feel
+        return params.backbeat_accent
+    if abs(bpb - 3.0) < 0.2:
+        if nearest_beat == 1:
+            return params.backbeat_accent * 0.4 - gs * 0.25
+        return -gs * 0.35
+    return gs * 0.15
+
+
+def _section_envelope(
+    notes: Sequence[NoteEvent], sections: Sequence[SectionDirective]
+) -> np.ndarray:
+    """Evaluate smooth macro section energy & curve offsets across bars."""
+    n_count = len(notes)
+    out = np.zeros(n_count, dtype=np.float64)
+    if n_count == 0 or not sections:
+        return out
+
+    sorted_secs = sorted(sections, key=lambda s: s.start_bar)
+
+    for i, note in enumerate(notes):
+        bar_pos = note.bar_index + note.beat_in_bar / max(1.0, note.beats_per_bar)
+        matched = sorted_secs[-1]
+        for sec in sorted_secs:
+            if sec.start_bar <= note.bar_index <= sec.end_bar:
+                matched = sec
+                break
+
+        span_bars = max(1.0, float(matched.end_bar - matched.start_bar + 1))
+        t = min(1.0, max(0.0, (bar_pos - matched.start_bar) / span_bars))
+
+        curve = (matched.dynamic_curve or "arch").lower()
+        intensity = max(0.2, min(2.0, float(matched.intensity)))
+        curve_delta = 0.0
+        if curve == "crescendo":
+            curve_delta = (t - 0.4) * 12.0 * intensity
+        elif curve == "decrescendo":
+            curve_delta = (0.5 - t) * 12.0 * intensity
+        elif curve == "climax":
+            curve_delta = (math.sin(math.pi * min(1.0, t * 1.1)) * 0.7 + 0.3) * 8.0 * intensity
+        elif curve == "arch":
+            curve_delta = (math.sin(math.pi * t) - 0.4) * 8.0 * intensity
+        elif curve == "steady":
+            curve_delta = 0.0
+
+        out[i] = float(matched.energy_offset) + curve_delta
+
+    # Smooth transitions across section boundaries
+    if n_count >= 5:
+        smoothed = out.copy()
+        for i in range(1, n_count - 1):
+            smoothed[i] = 0.2 * out[i - 1] + 0.6 * out[i] + 0.2 * out[i + 1]
+        return smoothed
+    return out
+
+
+def _smooth_arpeggios(
+    notes: Sequence[NoteEvent], roles: Sequence[str], raw_vel: np.ndarray, strength: float
+) -> np.ndarray:
+    """Reduce abrupt jumps in fast sequential accompaniment runs and shape pitch runs."""
+    if len(notes) < 3 or strength <= 0:
+        return raw_vel
+
+    vel = raw_vel.copy()
+    alpha = min(0.85, max(0.0, strength * 0.55))
+
+    # Track last note index per coarse register group (non-melody vs melody)
+    last_idx_by_group: Dict[str, int] = {}
+    for i, note in enumerate(notes):
+        group = "melody" if roles[i] == "melody" else "accomp"
+        prev_i = last_idx_by_group.get(group)
+        if prev_i is not None:
+            ioi = note.start_beat - notes[prev_i].start_beat
+            if 0.06 < ioi <= 0.55:
+                pitch_diff = note.pitch - notes[prev_i].pitch
+                # Ascending runs subtly brighten; descending runs relax
+                run_nudge = max(-2.5, min(2.5, pitch_diff * 0.28))
+                vel[i] = (1.0 - alpha) * vel[i] + alpha * (vel[prev_i] + run_nudge)
+        last_idx_by_group[group] = i
+
+    return vel
+
+
+def _soft_clamp(val: float, low: int, high: int) -> int:
+    """Softly compress extremes near min/max boundaries to avoid harsh 127 clipping."""
+    if high <= low:
+        return max(1, min(127, low))
+    margin = max(4.0, (high - low) * 0.08)
+    if val > high - margin:
+        excess = val - (high - margin)
+        val = (high - margin) + margin * math.tanh(excess / max(1.0, margin * 1.6))
+    elif val < low + margin:
+        deficit = (low + margin) - val
+        val = (low + margin) - margin * math.tanh(deficit / max(1.0, margin * 1.6))
+    return max(1, min(127, int(round(max(low, min(high, val))))))
+
+
+def humanize_notes(
+    notes: Sequence[NoteEvent], options: Optional[HumanizeOptions] = None
+) -> HumanizeResult:
+    """Compute humanized Pop Piano velocities for every note."""
+    opts = options or HumanizeOptions()
+    params = opts.resolved()
+
+    if not notes:
+        return HumanizeResult(
+            velocities=[],
+            details=[],
+            stats={
+                "note_count": 0,
+                "melody_count": 0,
+                "bass_count": 0,
+                "inner_count": 0,
+                "phrase_count": 0,
+                "original_avg": 0.0,
+                "humanized_avg": 0.0,
+                "original_std": 0.0,
+                "humanized_std": 0.0,
+                "melody_avg": 0.0,
+                "inner_avg": 0.0,
+                "bass_avg": 0.0,
+            },
+            effective_params=params.to_dict(),
+        )
+
+    roles, chord_sizes = _classify_voices(notes)
+    phrase_ids = _segment_phrases(notes, roles)
+    phrase_env = _phrase_envelope(notes, phrase_ids, params.phrase_depth)
+    section_env = _section_envelope(notes, opts.sections)
+
+    rng = np.random.default_rng(opts.seed)
+    raw_velocities = np.zeros(len(notes), dtype=np.float64)
+
+    for i, note in enumerate(notes):
+        role = roles[i]
+        v = float(params.base_velocity)
+
+        # 1. Voice hierarchy (melody sings, bass grounds, inner chords stay soft)
+        if role == "melody":
+            v += params.melody_boost
+        elif role == "bass":
+            v += params.bass_boost
+        else:
+            v -= params.inner_attenuation
+
+        # 2. Chord density compensation (tame thick 4+ note chords)
+        if chord_sizes[i] >= 3 and role == "inner":
+            v -= min(8.0, (chord_sizes[i] - 2) * 2.2)
+
+        # 3. Pop meter groove & subdivision softness
+        groove = _groove_offset(note, params)
+        if role == "melody" and groove < 0:
+            groove *= 0.45  # Melody shouldn't drop abruptly on syncopations
+        v += groove
+
+        # 4. Phrase breath arc + macro section envelope
+        v += phrase_env[i] * (1.0 if role == "melody" else 0.72)
+        v += section_env[i]
+
+        # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
+        if note.duration_beats >= 1.5 and role == "melody":
+            v += min(4.0, (note.duration_beats - 1.5) * 1.4)
+
+        raw_velocities[i] = v
+
+    # 6. Smooth fast runs & arpeggios
+    raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing)
+
+    # 7. Blend original dynamics if desired, then add controlled human micro-jitter
+    blend = max(0.0, min(1.0, params.original_blend))
+    final_velocities: List[int] = []
+    details: List[NoteHumanizeDetail] = []
+
+    for i, note in enumerate(notes):
+        target = (1.0 - blend) * raw_velocities[i] + blend * float(note.velocity)
+        jitter_scale = params.human_jitter * (0.75 if roles[i] == "melody" else 1.1)
+        jitter = float(rng.normal(0.0, max(0.0, jitter_scale)))
+        clamped = _soft_clamp(target + jitter, params.min_velocity, params.max_velocity)
+        final_velocities.append(clamped)
+        details.append(
+            NoteHumanizeDetail(
+                index=note.index,
+                role=roles[i],
+                phrase_id=phrase_ids[i],
+                original_velocity=note.velocity,
+                new_velocity=clamped,
+            )
+        )
+
+    orig_arr = np.array([n.velocity for n in notes], dtype=np.float64)
+    new_arr = np.array(final_velocities, dtype=np.float64)
+
+    def _avg_for(target_role: str) -> float:
+        vals = [final_velocities[i] for i, r in enumerate(roles) if r == target_role]
+        return round(sum(vals) / len(vals), 1) if vals else 0.0
+
+    stats = {
+        "note_count": len(notes),
+        "melody_count": roles.count("melody"),
+        "bass_count": roles.count("bass"),
+        "inner_count": roles.count("inner"),
+        "phrase_count": (max(phrase_ids) + 1) if phrase_ids else 0,
+        "original_avg": round(float(np.mean(orig_arr)), 1),
+        "humanized_avg": round(float(np.mean(new_arr)), 1),
+        "original_std": round(float(np.std(orig_arr)), 1),
+        "humanized_std": round(float(np.std(new_arr)), 1),
+        "original_min": int(np.min(orig_arr)),
+        "original_max": int(np.max(orig_arr)),
+        "humanized_min": int(np.min(new_arr)),
+        "humanized_max": int(np.max(new_arr)),
+        "melody_avg": _avg_for("melody"),
+        "inner_avg": _avg_for("inner"),
+        "bass_avg": _avg_for("bass"),
+    }
+
+    return HumanizeResult(
+        velocities=final_velocities,
+        details=details,
+        stats=stats,
+        effective_params=params.to_dict(),
+    )
