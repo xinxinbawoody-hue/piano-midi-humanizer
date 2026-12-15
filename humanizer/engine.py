@@ -47,6 +47,7 @@ class HumanizeOptions:
     backbeat_accent: Optional[float] = None
     subdivision_softness: Optional[float] = None
     seed: int = 42
+    texture_mode: str = "auto"  # "auto" | "solo" | "accomp"
     sections: List[SectionDirective] = field(default_factory=list)
 
     def resolved(self) -> PopPreset:
@@ -160,6 +161,42 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
             roles[i] = "inner"
 
     return roles, chord_sizes
+
+
+def _detect_texture_mode(
+    notes: Sequence[NoteEvent], roles: Sequence[str], chord_sizes: Sequence[int]
+) -> str:
+    """Heuristically distinguish 'solo' (singing melody + accomp) vs 'accomp' (pure accompaniment)."""
+    if len(notes) < 8:
+        return "solo"
+
+    upper_notes = [n for n in notes if n.pitch >= 58]
+    if not upper_notes:
+        return "accomp"
+
+    # Check if top notes have varied lyrical durations (quarter/half/dotted notes)
+    melody_notes = [notes[i] for i, r in enumerate(roles) if r == "melody"]
+    sustained_melody = [n for n in melody_notes if n.duration_beats >= 0.85]
+    upper_chord_hits = sum(
+        1 for i, n in enumerate(notes) if n.pitch >= 58 and chord_sizes[i] >= 3
+    )
+
+    # Pure block-chord accompaniment: most upper notes land in dense 3+ note simultaneous chords
+    # without independent sustained melodic rhythm
+    melody_durs = np.array([n.duration_beats for n in melody_notes], dtype=np.float64) if melody_notes else np.array([0.5])
+    all_durs = np.array([n.duration_beats for n in notes], dtype=np.float64)
+
+    if len(upper_notes) > 0 and (upper_chord_hits / len(upper_notes)) >= 0.65 and float(np.std(melody_durs)) < 0.25:
+        return "accomp"
+
+    # Pure uniform arpeggio accompaniment: almost all notes are short even subdivisions
+    # with minimal rhythmic contrast and very few sustained upper-register notes
+    short_ratio = sum(1 for n in notes if n.duration_beats <= 0.65) / len(notes)
+    sustained_upper_ratio = len(sustained_melody) / len(notes)
+    if short_ratio >= 0.85 and float(np.std(all_durs)) < 0.22 and sustained_upper_ratio < 0.08:
+        return "accomp"
+
+    return "solo"
 
 
 def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[int]:
@@ -385,11 +422,22 @@ def humanize_notes(
                 "melody_avg": 0.0,
                 "inner_avg": 0.0,
                 "bass_avg": 0.0,
+                "texture_mode": opts.texture_mode,
+                "effective_texture": "solo",
             },
             effective_params=params.to_dict(),
         )
 
     roles, chord_sizes = _classify_voices(notes)
+    req_texture = (opts.texture_mode or "auto").lower()
+    if req_texture not in ("auto", "solo", "accomp"):
+        req_texture = "auto"
+    effective_texture = (
+        _detect_texture_mode(notes, roles, chord_sizes)
+        if req_texture == "auto"
+        else req_texture
+    )
+
     phrase_ids = _segment_phrases(notes, roles)
     phrase_env = _phrase_envelope(notes, phrase_ids, params.phrase_depth)
     section_env = _section_envelope(notes, opts.sections)
@@ -401,13 +449,24 @@ def humanize_notes(
         role = roles[i]
         v = float(params.base_velocity)
 
-        # 1. Voice hierarchy (melody sings, bass grounds, inner chords stay soft)
-        if role == "melody":
-            v += params.melody_boost
-        elif role == "bass":
-            v += params.bass_boost
+        if effective_texture == "accomp":
+            # Pure accompaniment: keep top chord/arpeggio voices gentle and supportive
+            # instead of spiking them like a solo melody, leaving headroom for vocals/lead.
+            v -= 3.0
+            if role == "melody":
+                v += min(3.5, params.melody_boost * 0.20)
+            elif role == "bass":
+                v += params.bass_boost * 0.85
+            else:
+                v -= params.inner_attenuation * 0.50
         else:
-            v -= params.inner_attenuation
+            # 1. Solo voice hierarchy (melody sings, bass grounds, inner chords stay soft)
+            if role == "melody":
+                v += params.melody_boost
+            elif role == "bass":
+                v += params.bass_boost
+            else:
+                v -= params.inner_attenuation
 
         # 2. Chord density compensation (tame thick 4+ note chords)
         if chord_sizes[i] >= 3 and role == "inner":
@@ -415,16 +474,19 @@ def humanize_notes(
 
         # 3. Pop meter groove & subdivision softness
         groove = _groove_offset(note, params)
-        if role == "melody" and groove < 0:
-            groove *= 0.45  # Melody shouldn't drop abruptly on syncopations
+        if role == "melody" and effective_texture == "solo" and groove < 0:
+            groove *= 0.45  # Solo melody shouldn't drop abruptly on syncopations
         v += groove
 
         # 4. Phrase breath arc + macro section envelope
-        v += phrase_env[i] * (1.0 if role == "melody" else 0.72)
+        if effective_texture == "accomp":
+            v += phrase_env[i] * 0.78
+        else:
+            v += phrase_env[i] * (1.0 if role == "melody" else 0.72)
         v += section_env[i]
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
-        if note.duration_beats >= 1.5 and role == "melody":
+        if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":
             v += min(4.0, (note.duration_beats - 1.5) * 1.4)
 
         raw_velocities[i] = v
@@ -477,6 +539,8 @@ def humanize_notes(
         "melody_avg": _avg_for("melody"),
         "inner_avg": _avg_for("inner"),
         "bass_avg": _avg_for("bass"),
+        "texture_mode": req_texture,
+        "effective_texture": effective_texture,
     }
 
     return HumanizeResult(

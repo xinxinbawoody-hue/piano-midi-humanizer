@@ -119,6 +119,7 @@ def process_humanize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         backbeat_accent=_opt_float("backbeat_accent"),
         subdivision_softness=_opt_float("subdivision_softness"),
         seed=int(opt_dict.get("seed", 42)),
+        texture_mode=str(opt_dict.get("texture_mode", "auto")),
         sections=sections,
     )
 

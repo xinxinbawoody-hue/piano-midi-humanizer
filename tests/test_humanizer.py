@@ -68,6 +68,40 @@ class TestMidiIoAndEngine(unittest.TestCase):
         # Pop chorus should generally be louder than pop ballad
         self.assertGreater(means["pop_chorus"], means["pop_ballad"])
 
+    def test_pure_accompaniment_auto_detection_and_soft_voicing(self) -> None:
+        # Build a pure Pop Piano accompaniment MIDI (bass + repeating 8th-note arpeggios, no solo melody)
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(80), time=0))
+
+        events = []
+        pattern = [48, 55, 60, 64, 60, 55, 60, 64]
+        for bar in range(4):
+            for step, pitch in enumerate(pattern):
+                s_tick = int((bar * 4.0 + step * 0.5) * tpb)
+                e_tick = int((bar * 4.0 + step * 0.5 + 0.45) * tpb)
+                events.append((s_tick, mido.Message("note_on", note=pitch, velocity=90, time=0)))
+                events.append((e_tick, mido.Message("note_off", note=pitch, velocity=0, time=0)))
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed_accomp = parse_midi_bytes(buf.getvalue())
+
+        auto_res = humanize_notes(parsed_accomp.notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="auto"))
+        solo_res = humanize_notes(parsed_accomp.notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="solo"))
+        self.assertEqual(auto_res.stats["effective_texture"], "accomp")
+        self.assertEqual(solo_res.stats["effective_texture"], "solo")
+        # In pure accompaniment mode, top arpeggio notes stay gentler than solo melody mode
+        self.assertLess(auto_res.stats["melody_avg"], solo_res.stats["melody_avg"])
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)

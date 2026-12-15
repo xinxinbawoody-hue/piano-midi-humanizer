@@ -32,6 +32,7 @@
     playStartCtxTime: 0,
     playOffsetSec: 0,
     playCursorSec: 0,
+    isScrubbing: false,
     scheduledIndex: 0,
     schedulerId: null,
     rafId: null,
@@ -46,6 +47,9 @@
     metaFilename: document.getElementById("metaFilename"),
     metaPills: document.getElementById("metaPills"),
     presetList: document.getElementById("presetList"),
+    selTextureMode: document.getElementById("selTextureMode"),
+    textureBadge: document.getElementById("textureBadge"),
+    textureStatusText: document.getElementById("textureStatusText"),
     selPedalMode: document.getElementById("selPedalMode"),
     pedalBadge: document.getElementById("pedalBadge"),
     pedalStatusText: document.getElementById("pedalStatusText"),
@@ -63,7 +67,9 @@
     chkAutoApply: document.getElementById("chkAutoApply"),
     btnPlayHumanized: document.getElementById("btnPlayHumanized"),
     btnPlayOriginal: document.getElementById("btnPlayOriginal"),
+    btnPause: document.getElementById("btnPause"),
     btnStop: document.getElementById("btnStop"),
+    seekBar: document.getElementById("seekBar"),
     playTime: document.getElementById("playTime"),
     totalTime: document.getElementById("totalTime"),
     pianoCanvas: document.getElementById("pianoCanvas"),
@@ -199,6 +205,7 @@
   function gatherOptions(sections = null) {
     const opts = {
       preset_id: state.selectedPreset,
+      texture_mode: els.selTextureMode.value,
       pedal_mode: els.selPedalMode.value,
       base_velocity: Number(els.rngBaseVel.value),
       melody_boost: Number(els.rngMelodyBoost.value),
@@ -257,8 +264,28 @@
     els.btnDownload.disabled = false;
     els.btnPlayHumanized.disabled = false;
     els.btnPlayOriginal.disabled = false;
+    els.btnPause.disabled = false;
     els.btnStop.disabled = false;
+    els.seekBar.disabled = false;
+    els.seekBar.max = String(Math.max(1, data.summary.duration_sec));
+    els.seekBar.value = "0";
     els.totalTime.textContent = formatSec(data.summary.duration_sec);
+
+    if (data.stats) {
+      const eff = data.stats.effective_texture || "solo";
+      const req = data.stats.texture_mode || "auto";
+      if (eff === "accomp") {
+        els.textureBadge.textContent = req === "auto" ? "自动识别：纯伴奏" : "纯伴奏模式";
+        els.textureBadge.style.color = "#93c5fd";
+        els.textureStatusText.textContent =
+          "当前按「纯伴奏织体」处理：已关闭激进的主旋律单音突出，和弦顶音仅保留柔和明亮度，为人声/主奏留出空间。";
+      } else {
+        els.textureBadge.textContent = req === "auto" ? "自动识别：钢琴独奏" : "钢琴独奏模式";
+        els.textureBadge.style.color = "#f5b041";
+        els.textureStatusText.textContent =
+          "当前按「钢琴独奏」处理：已自动识别高音主旋律线并适度突出歌唱感，低音稳重、内声部柔化。";
+      }
+    }
 
     els.canvasEmpty.classList.add("hidden");
     els.canvasWrap.classList.remove("hidden");
@@ -276,10 +303,11 @@
 
   function renderStats(s) {
     if (!s) return;
+    const topLabel = s.effective_texture === "accomp" ? "和弦顶音均值" : "主旋律均值";
     els.statsGrid.innerHTML = `
       <div class="stat-box"><span class="stat-k">原版力度范围</span><strong class="stat-v">${s.original_min} ~ ${s.original_max} (均值 ${s.original_avg})</strong></div>
       <div class="stat-box"><span class="stat-k">拟人化范围</span><strong class="stat-v" style="color: var(--accent)">${s.humanized_min} ~ ${s.humanized_max} (均值 ${s.humanized_avg})</strong></div>
-      <div class="stat-box"><span class="stat-k">主旋律均值 (${s.melody_count}音)</span><strong class="stat-v" style="color: var(--accent)">${s.melody_avg}</strong></div>
+      <div class="stat-box"><span class="stat-k">${topLabel} (${s.melody_count}音)</span><strong class="stat-v" style="color: var(--accent)">${s.melody_avg}</strong></div>
       <div class="stat-box"><span class="stat-k">伴奏内声部均值 (${s.inner_count}音)</span><strong class="stat-v" style="color: var(--blue)">${s.inner_avg}</strong></div>
       <div class="stat-box"><span class="stat-k">低音根音均值 (${s.bass_count}音)</span><strong class="stat-v" style="color: var(--green)">${s.bass_avg}</strong></div>
       <div class="stat-box"><span class="stat-k">动态丰富度 (标准差)</span><strong class="stat-v">${s.original_std} → ${s.humanized_std}</strong></div>
@@ -789,15 +817,29 @@
     state.activeVoices = [];
   }
 
+  function updateCursorUi(sec) {
+    state.playCursorSec = sec;
+    els.playTime.textContent = formatSec(sec);
+    if (!state.isScrubbing) {
+      els.seekBar.value = String(Math.min(Number(els.seekBar.max || 100), Math.max(0, sec)));
+    }
+    drawCanvas();
+  }
+
+  function pausePlayback() {
+    state.isPlaying = false;
+    stopAudioNodesOnly();
+    updatePlayButtonStyles();
+    drawCanvas();
+  }
+
   function stopPlayback() {
     state.isPlaying = false;
     stopAudioNodesOnly();
-    state.playCursorSec = 0;
     state.playOffsetSec = 0;
     state.scheduledIndex = 0;
-    els.playTime.textContent = "00:00";
     updatePlayButtonStyles();
-    drawCanvas();
+    updateCursorUi(0);
   }
 
   function startSf2BufferPlayback(audioBuf, offsetSec) {
@@ -807,7 +849,7 @@
     src.buffer = audioBuf;
     src.connect(state.masterGain.root);
 
-    const safeOffset = Math.max(0, Math.min(audioBuf.duration - 0.05, offsetSec));
+    const safeOffset = Math.max(0, Math.min(Math.max(0, audioBuf.duration - 0.05), offsetSec));
     state.activeBufferSource = src;
     state.playOffsetSec = safeOffset;
     state.playStartCtxTime = ctx.currentTime;
@@ -819,10 +861,9 @@
     const tick = () => {
       if (!state.isPlaying) return;
       const elapsed = state.audioCtx.currentTime - state.playStartCtxTime;
-      state.playCursorSec = state.playOffsetSec + elapsed;
-      els.playTime.textContent = formatSec(state.playCursorSec);
-      drawCanvas();
-      if (state.playCursorSec >= audioBuf.duration) {
+      const cur = state.playOffsetSec + elapsed;
+      updateCursorUi(cur);
+      if (cur >= audioBuf.duration) {
         stopPlayback();
         return;
       }
@@ -831,60 +872,17 @@
     state.rafId = requestAnimationFrame(tick);
   }
 
-  async function startPlayback(mode) {
-    if (!state.notes.length || !state.summary) return;
-    ensureAudioContext();
-
-    if (state.audioEngine === "sf2" && state.sf2Available) {
-      const targetBtn = mode === "humanized" ? els.btnPlayHumanized : els.btnPlayOriginal;
-      const origLabel = targetBtn.textContent;
-      const resumeSec = state.isPlaying ? state.playCursorSec : 0;
-
-      try {
-        if (!state.sf2Buffers[mode]) {
-          targetBtn.disabled = true;
-          targetBtn.textContent = "⏳ D274 渲染中...";
-        }
-        const buf = await renderSf2Buffer(mode);
-        state.playMode = mode;
-        startSf2BufferPlayback(buf, resumeSec);
-        showBanner(
-          mode === "humanized"
-            ? `正在播放：🎹 ${state.sf2Info?.name || "SF2"} 拟人化版（含自动延音踏板）`
-            : `正在播放：🤖 ${state.sf2Info?.name || "SF2"} 原版对比`,
-          "info"
-        );
-        // Pre-warm the other A/B buffer silently in background for instant switching
-        const otherMode = mode === "humanized" ? "original" : "humanized";
-        if (!state.sf2Buffers[otherMode]) {
-          renderSf2Buffer(otherMode).catch(() => {});
-        }
-      } catch (err) {
-        showBanner(`SF2 音频渲染出错（已可切回轻量合成试听）：${err.message}`, "error");
-      } finally {
-        targetBtn.disabled = false;
-        targetBtn.textContent = origLabel;
-      }
-      return;
+  function startSynthFrom(offsetSec) {
+    stopAudioNodesOnly();
+    const safeOffset = Math.max(0, offsetSec);
+    let idx = 0;
+    while (idx < state.notes.length && state.notes[idx].start_sec < safeOffset - 0.02) {
+      idx++;
     }
-
-    // Fallback: lightweight built-in WebAudio synth
-    if (state.isPlaying) {
-      state.playMode = mode;
-      updatePlayButtonStyles();
-      drawCanvas();
-      showBanner(
-        mode === "humanized" ? "正在实时切换至：✨ 拟人化力度" : "正在实时切换至：🤖 原版力度对比",
-        "info"
-      );
-      return;
-    }
-
-    state.playMode = mode;
+    state.scheduledIndex = idx;
+    state.playOffsetSec = safeOffset;
+    state.playStartCtxTime = state.audioCtx.currentTime - safeOffset + 0.04;
     state.isPlaying = true;
-    state.scheduledIndex = 0;
-    state.playCursorSec = 0;
-    state.playStartCtxTime = state.audioCtx.currentTime + 0.06;
     updatePlayButtonStyles();
 
     const lookaheadSec = 0.18;
@@ -907,12 +905,80 @@
 
     const tick = () => {
       if (!state.isPlaying) return;
-      state.playCursorSec = Math.max(0, state.audioCtx.currentTime - state.playStartCtxTime);
-      els.playTime.textContent = formatSec(state.playCursorSec);
-      drawCanvas();
+      const cur = Math.max(0, state.audioCtx.currentTime - state.playStartCtxTime);
+      updateCursorUi(cur);
       state.rafId = requestAnimationFrame(tick);
     };
     state.rafId = requestAnimationFrame(tick);
+  }
+
+  async function seekTo(targetSec, resumeIfPlaying = true) {
+    if (!state.summary) return;
+    const clamped = Math.max(0, Math.min(state.summary.duration_sec, targetSec));
+    const wasPlaying = state.isPlaying;
+    updateCursorUi(clamped);
+
+    if (wasPlaying && resumeIfPlaying) {
+      await startPlayback(state.playMode, clamped);
+    }
+  }
+
+  async function startPlayback(mode, explicitOffset = null) {
+    if (!state.notes.length || !state.summary) return;
+    ensureAudioContext();
+
+    const startFrom =
+      explicitOffset !== null
+        ? explicitOffset
+        : state.playCursorSec >= state.summary.duration_sec - 0.05
+          ? 0
+          : state.playCursorSec;
+
+    if (state.audioEngine === "sf2" && state.sf2Available) {
+      const targetBtn = mode === "humanized" ? els.btnPlayHumanized : els.btnPlayOriginal;
+      const origLabel = targetBtn.textContent;
+
+      try {
+        if (!state.sf2Buffers[mode]) {
+          targetBtn.disabled = true;
+          targetBtn.textContent = "⏳ D274 渲染中...";
+        }
+        const buf = await renderSf2Buffer(mode);
+        state.playMode = mode;
+        startSf2BufferPlayback(buf, startFrom);
+        showBanner(
+          mode === "humanized"
+            ? `正在播放：🎹 ${state.sf2Info?.name || "SF2"} 拟人化版（含自动延音踏板）`
+            : `正在播放：🤖 ${state.sf2Info?.name || "SF2"} 原版对比`,
+          "info"
+        );
+        const otherMode = mode === "humanized" ? "original" : "humanized";
+        if (!state.sf2Buffers[otherMode]) {
+          renderSf2Buffer(otherMode).catch(() => {});
+        }
+      } catch (err) {
+        showBanner(`SF2 音频渲染出错（已可切回轻量合成试听）：${err.message}`, "error");
+      } finally {
+        targetBtn.disabled = false;
+        targetBtn.textContent = origLabel;
+      }
+      return;
+    }
+
+    // Fallback: lightweight built-in WebAudio synth
+    if (state.isPlaying && explicitOffset === null) {
+      state.playMode = mode;
+      updatePlayButtonStyles();
+      drawCanvas();
+      showBanner(
+        mode === "humanized" ? "正在实时切换至：✨ 拟人化力度" : "正在实时切换至：🤖 原版力度对比",
+        "info"
+      );
+      return;
+    }
+
+    state.playMode = mode;
+    startSynthFrom(startFrom);
   }
 
   // =========================================================
@@ -1015,6 +1081,35 @@
     }
   });
 
+  els.selTextureMode.addEventListener("change", () => {
+    if (state.originalMidiBase64) {
+      runHumanize({ useAi: false, keepExistingSections: true });
+    }
+  });
+
+  els.seekBar.addEventListener("input", () => {
+    state.isScrubbing = true;
+    const val = Number(els.seekBar.value);
+    state.playCursorSec = val;
+    els.playTime.textContent = formatSec(val);
+    drawCanvas();
+  });
+
+  els.seekBar.addEventListener("change", () => {
+    state.isScrubbing = false;
+    seekTo(Number(els.seekBar.value), state.isPlaying);
+  });
+
+  els.pianoCanvas.addEventListener("click", (e) => {
+    if (!state.summary) return;
+    const rect = els.pianoCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const g = getCanvasGeometry();
+    if (mx < g.padLeft || mx > g.width - g.padRight) return;
+    const ratio = (mx - g.padLeft) / g.plotW;
+    seekTo(ratio * g.totalSec, state.isPlaying);
+  });
+
   els.btnEngineSf2.addEventListener("click", () => {
     stopPlayback();
     state.audioEngine = "sf2";
@@ -1042,6 +1137,7 @@
 
   els.btnPlayHumanized.addEventListener("click", () => startPlayback("humanized"));
   els.btnPlayOriginal.addEventListener("click", () => startPlayback("original"));
+  els.btnPause.addEventListener("click", pausePlayback);
   els.btnStop.addEventListener("click", stopPlayback);
 
   els.btnDownload.addEventListener("click", () => {

@@ -19,6 +19,7 @@ def process_file(
     preset_id: str,
     seed: int,
     pedal_mode: str,
+    texture_mode: str,
     use_ai: bool,
     ai_cfg: AiConfig,
 ) -> None:
@@ -33,7 +34,12 @@ def process_file(
         if use_ai
         else analyze_sections_locally(parsed)
     )
-    options = HumanizeOptions(preset_id=preset_id, seed=seed, sections=analysis.sections)
+    options = HumanizeOptions(
+        preset_id=preset_id,
+        seed=seed,
+        texture_mode=texture_mode,
+        sections=analysis.sections,
+    )
     result = humanize_notes(parsed.notes, options)
     pedal_res = generate_auto_pedal(
         parsed.notes,
@@ -80,6 +86,12 @@ def main() -> None:
         choices=["smart", "replace", "keep", "remove"],
         help="自动延音踏板模式 (默认 smart: 无踏板时自动生成)",
     )
+    parser.add_argument(
+        "--texture",
+        default="auto",
+        choices=["auto", "solo", "accomp"],
+        help="演奏编制模式 (auto 自动识别 / solo 独奏突出主旋律 / accomp 纯伴奏)",
+    )
     parser.add_argument("--use-ai", action="store_true", help="启用 AI 乐句分段导演（需提供 API Key）")
     parser.add_argument("--ai-url", default="https://api.deepseek.com/v1", help="OpenAI 兼容接口 Base URL")
     parser.add_argument("--ai-key", default="", help="AI 接口 API Key")
@@ -104,7 +116,7 @@ def main() -> None:
             if args.output
             else in_path.with_name(f"{in_path.stem}_humanized{in_path.suffix}")
         )
-        process_file(in_path, out_path, args.preset, args.seed, args.pedal, args.use_ai, ai_cfg)
+        process_file(in_path, out_path, args.preset, args.seed, args.pedal, args.texture, args.use_ai, ai_cfg)
         return
 
     # Directory batch mode
@@ -116,7 +128,7 @@ def main() -> None:
 
     out_dir = Path(args.output).resolve() if args.output else in_path / "humanized_output"
     for f in midi_files:
-        process_file(f, out_dir / f.name, args.preset, args.seed, args.pedal, args.use_ai, ai_cfg)
+        process_file(f, out_dir / f.name, args.preset, args.seed, args.pedal, args.texture, args.use_ai, ai_cfg)
 
 
 if __name__ == "__main__":
