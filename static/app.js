@@ -33,6 +33,7 @@
     playOffsetSec: 0,
     playCursorSec: 0,
     isScrubbing: false,
+    pxPerSec: 72,
     scheduledIndex: 0,
     schedulerId: null,
     rafId: null,
@@ -75,6 +76,9 @@
     pianoCanvas: document.getElementById("pianoCanvas"),
     canvasWrap: document.getElementById("canvasWrap"),
     canvasEmpty: document.getElementById("canvasEmpty"),
+    chkFollowPlayhead: document.getElementById("chkFollowPlayhead"),
+    zoomBadge: document.getElementById("zoomBadge"),
+    btnResetZoom: document.getElementById("btnResetZoom"),
     hoverInfo: document.getElementById("hoverInfo"),
     statsGrid: document.getElementById("statsGrid"),
     analysisBadge: document.getElementById("analysisBadge"),
@@ -433,7 +437,7 @@
   function getCanvasGeometry() {
     const wrapW = Math.max(760, els.canvasWrap.clientWidth || 860);
     const totalSec = Math.max(4, state.summary ? state.summary.duration_sec : 12);
-    const width = Math.max(wrapW, Math.round(totalSec * 72));
+    const width = Math.max(wrapW, Math.round(totalSec * state.pxPerSec));
     const height = 460;
     const rollTop = 24;
     const rollHeight = 224;
@@ -653,7 +657,7 @@
         const sign = diff >= 0 ? `+${diff}` : `${diff}`;
         els.hoverInfo.textContent = `音符 ${pitchToName(found.pitch)} (${roleCn}) | 第 ${found.bar_index + 1} 小节 | 原力度 ${found.original_velocity} → 新力度 ${found.new_velocity} (${sign})`;
       } else {
-        els.hoverInfo.textContent = "将鼠标悬停在音符上可查看原力度与新力度";
+        els.hoverInfo.textContent = "提示：空格键暂停/继续，Ctrl + 滚轮横向缩放，点击卷帘窗或拖动上方进度条可跳转播放位置";
       }
       drawCanvas();
     }
@@ -817,11 +821,38 @@
     state.activeVoices = [];
   }
 
-  function updateCursorUi(sec) {
+  function scrollToPlayheadIfNeeded(sec, forceCenter = false) {
+    if (!state.summary || !els.chkFollowPlayhead.checked) return;
+    const wrap = els.canvasWrap;
+    if (!wrap || wrap.clientWidth <= 0) return;
+    const g = getCanvasGeometry();
+    const px = g.padLeft + (sec / g.totalSec) * g.plotW;
+    const viewW = wrap.clientWidth;
+    const curLeft = wrap.scrollLeft;
+
+    if (forceCenter) {
+      if (px < curLeft + 30 || px > curLeft + viewW - 30) {
+        wrap.scrollLeft = Math.max(0, px - viewW * 0.35);
+      }
+      return;
+    }
+
+    // Smooth DAW follow: once playhead reaches 55% of viewport, scroll smoothly with it
+    if (px > curLeft + viewW * 0.55) {
+      wrap.scrollLeft = Math.max(0, px - viewW * 0.55);
+    } else if (px < curLeft + 24) {
+      wrap.scrollLeft = Math.max(0, px - viewW * 0.2);
+    }
+  }
+
+  function updateCursorUi(sec, allowFollow = true) {
     state.playCursorSec = sec;
     els.playTime.textContent = formatSec(sec);
     if (!state.isScrubbing) {
       els.seekBar.value = String(Math.min(Number(els.seekBar.max || 100), Math.max(0, sec)));
+    }
+    if (allowFollow && state.isPlaying) {
+      scrollToPlayheadIfNeeded(sec, false);
     }
     drawCanvas();
   }
@@ -839,7 +870,10 @@
     state.playOffsetSec = 0;
     state.scheduledIndex = 0;
     updatePlayButtonStyles();
-    updateCursorUi(0);
+    if (els.canvasWrap) {
+      els.canvasWrap.scrollLeft = 0;
+    }
+    updateCursorUi(0, false);
   }
 
   function startSf2BufferPlayback(audioBuf, offsetSec) {
@@ -1092,6 +1126,7 @@
     const val = Number(els.seekBar.value);
     state.playCursorSec = val;
     els.playTime.textContent = formatSec(val);
+    scrollToPlayheadIfNeeded(val, true);
     drawCanvas();
   });
 
@@ -1108,6 +1143,60 @@
     if (mx < g.padLeft || mx > g.width - g.padRight) return;
     const ratio = (mx - g.padLeft) / g.plotW;
     seekTo(ratio * g.totalSec, state.isPlaying);
+  });
+
+  // Ctrl + Wheel horizontal zoom anchored at mouse position
+  els.canvasWrap.addEventListener(
+    "wheel",
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey) || !state.summary) return;
+      e.preventDefault();
+
+      const wrap = els.canvasWrap;
+      const wrapRect = wrap.getBoundingClientRect();
+      const mouseOffsetInView = e.clientX - wrapRect.left;
+      const oldG = getCanvasGeometry();
+      const oldCanvasX = wrap.scrollLeft + mouseOffsetInView;
+      const anchorTime = Math.max(
+        0,
+        Math.min(oldG.totalSec, ((oldCanvasX - oldG.padLeft) / Math.max(1, oldG.plotW)) * oldG.totalSec)
+      );
+
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      state.pxPerSec = Math.max(24, Math.min(380, state.pxPerSec * factor));
+      els.zoomBadge.textContent = `缩放 ${Math.round((state.pxPerSec / 72) * 100)}%`;
+
+      drawCanvas();
+      const newG = getCanvasGeometry();
+      const newCanvasX = newG.padLeft + (anchorTime / newG.totalSec) * newG.plotW;
+      wrap.scrollLeft = Math.max(0, newCanvasX - mouseOffsetInView);
+    },
+    { passive: false }
+  );
+
+  els.btnResetZoom.addEventListener("click", () => {
+    state.pxPerSec = 72;
+    els.zoomBadge.textContent = "缩放 100%";
+    drawCanvas();
+    scrollToPlayheadIfNeeded(state.playCursorSec, true);
+  });
+
+  // Spacebar shortcut for Play / Pause
+  window.addEventListener("keydown", (e) => {
+    if (e.code !== "Space") return;
+    const active = document.activeElement;
+    if (active) {
+      const tag = active.tagName;
+      if (tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" && active.type !== "range") return;
+    }
+    if (!state.notes.length) return;
+    e.preventDefault();
+    if (state.isPlaying) {
+      pausePlayback();
+    } else {
+      startPlayback(state.playMode);
+    }
   });
 
   els.btnEngineSf2.addEventListener("click", () => {

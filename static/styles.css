@@ -754,3 +754,10 @@ body {
   cursor: not-allowed;
   opacity: 0.45;
 }
+
+.canvas-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

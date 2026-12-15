@@ -246,8 +246,16 @@
         <div class="card canvas-card">
           <div class="canvas-header">
             <span>钢琴卷帘窗 (Piano Roll) & 逐音符力度对比图</span>
-            <span id="hoverInfo" class="hover-info">将鼠标悬停在音符上可查看原力度与新力度</span>
+            <div class="canvas-tools">
+              <label class="auto-apply-toggle" title="播放时画布自动跟随红线光标移动">
+                <input type="checkbox" id="chkFollowPlayhead" checked />
+                <span>跟随光标</span>
+              </label>
+              <span id="zoomBadge" class="pill">缩放 100%</span>
+              <button id="btnResetZoom" class="btn btn-ghost btn-sm" type="button">重置缩放</button>
+            </div>
           </div>
+          <div id="hoverInfo" class="hover-info" style="margin-bottom: 8px;">提示：空格键暂停/继续，Ctrl + 滚轮横向缩放，点击卷帘窗或拖动上方进度条可跳转播放位置</div>
           <div id="canvasEmpty" class="canvas-empty">
             <div class="empty-art">🎵</div>
             <p>还没有载入 MIDI 文件</p>
