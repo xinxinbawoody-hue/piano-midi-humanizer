@@ -113,6 +113,7 @@
     rngMelodyBoost: document.getElementById("rngMelodyBoost"),
     rngInnerAtten: document.getElementById("rngInnerAtten"),
     rngPhraseDepth: document.getElementById("rngPhraseDepth"),
+    rngExpressiveness: document.getElementById("rngExpressiveness"),
     rngGroove: document.getElementById("rngGroove"),
     rngJitter: document.getElementById("rngJitter"),
     rngOrigBlend: document.getElementById("rngOrigBlend"),
@@ -120,6 +121,7 @@
     valMelodyBoost: document.getElementById("valMelodyBoost"),
     valInnerAtten: document.getElementById("valInnerAtten"),
     valPhraseDepth: document.getElementById("valPhraseDepth"),
+    valExpressiveness: document.getElementById("valExpressiveness"),
     valGroove: document.getElementById("valGroove"),
     valJitter: document.getElementById("valJitter"),
     valOrigBlend: document.getElementById("valOrigBlend"),
@@ -188,6 +190,9 @@
     els.valMelodyBoost.textContent = `+${els.rngMelodyBoost.value}`;
     els.valInnerAtten.textContent = els.rngInnerAtten.value;
     els.valPhraseDepth.textContent = els.rngPhraseDepth.value;
+    if (els.valExpressiveness && els.rngExpressiveness) {
+      els.valExpressiveness.textContent = `${Number(els.rngExpressiveness.value).toFixed(2)}x`;
+    }
     els.valGroove.textContent = els.rngGroove.value;
     els.valJitter.textContent = els.rngJitter.value;
     els.valOrigBlend.textContent = `${els.rngOrigBlend.value}%`;
@@ -238,6 +243,7 @@
       melody_boost: Number(els.rngMelodyBoost.value),
       inner_attenuation: Number(els.rngInnerAtten.value),
       phrase_depth: Number(els.rngPhraseDepth.value),
+      expressiveness: Number(els.rngExpressiveness ? els.rngExpressiveness.value : 1.25),
       groove_strength: Number(els.rngGroove.value),
       human_jitter: Number(els.rngJitter.value),
       original_blend: Number(els.rngOrigBlend.value) / 100,
@@ -1299,8 +1305,8 @@
   function triggerSynthNote(note, when, velocity) {
     const ctx = state.audioCtx;
     const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
-    const normVel = Math.max(0.05, Math.min(1, velocity / 127));
-    const amp = Math.pow(normVel, 1.85) * 0.28;
+    const normVel = Math.max(0.03, Math.min(1, velocity / 127));
+    const amp = Math.pow(normVel, 2.25) * 0.34;
 
     const activePedals =
       state.playMode === "original" ? state.originalPedals : state.humanizedPedals;
@@ -1660,6 +1666,7 @@
     els.rngMelodyBoost,
     els.rngInnerAtten,
     els.rngPhraseDepth,
+    els.rngExpressiveness,
     els.rngGroove,
     els.rngJitter,
     els.rngOrigBlend,

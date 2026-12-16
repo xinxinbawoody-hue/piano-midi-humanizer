@@ -127,27 +127,27 @@ def analyze_sections_locally(parsed: ParsedMidi) -> AiAnalysisResult:
 
         if is_intro:
             label = "前奏 / 轻柔导入"
-            offset = -4.0
+            offset = -8.0
             curve = "crescendo"
             note_txt = "柔和进入，为后面主旋律铺垫空间"
         elif is_outro:
             label = "尾奏 / 渐弱收束"
-            offset = -5.0
+            offset = -9.0
             curve = "decrescendo"
             note_txt = "情绪逐步沉静，尾音留白"
         elif rel >= 0.14:
             label = "副歌 / 情绪高潮"
-            offset = min(10.0, 4.0 + rel * 18.0)
+            offset = min(14.0, 5.0 + rel * 24.0)
             curve = "climax"
             note_txt = "密度与音域走高，推满副歌张力"
         elif rel <= -0.10:
             label = "主歌 / 叙事留白"
-            offset = max(-8.0, -2.0 + rel * 16.0)
+            offset = max(-11.0, -3.0 + rel * 20.0)
             curve = "arch"
             note_txt = "保持克制与呼吸感，突出人声/旋律空间"
         else:
             label = "过渡 / 递进发展"
-            offset = rel * 12.0
+            offset = rel * 16.0
             curve = "crescendo" if (end + 1 < total_bars and float(np.mean(energy[end + 1 : min(total_bars, end + 1 + block_size)])) > block_e + 0.08) else "arch"
             note_txt = "平稳衔接前后乐段情绪"
 

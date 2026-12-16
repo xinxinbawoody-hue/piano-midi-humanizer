@@ -103,6 +103,52 @@ class TestMidiIoAndEngine(unittest.TestCase):
         # In pure accompaniment mode, top arpeggio notes stay gentler than solo melody mode
         self.assertLess(auto_res.stats["melody_avg"], solo_res.stats["melody_avg"])
 
+    def test_skyline_suppresses_middle_ostinato_dots_and_expressiveness_scales_contrast(self) -> None:
+        # Build a piece with a high sustained melody (C5-G5) AND pulsing middle ostinato dots (C4-E4)
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(80), time=0))
+
+        events = []
+        # Sustained high melody + bass across 4 bars
+        for bar in range(4):
+            b0 = bar * 4.0
+            mel_pitch = 72 + (bar % 3) * 2
+            events.append((int(b0 * tpb), mido.Message("note_on", note=mel_pitch, velocity=80, time=0)))
+            events.append((int((b0 + 3.5) * tpb), mido.Message("note_off", note=mel_pitch, velocity=0, time=0)))
+            events.append((int(b0 * tpb), mido.Message("note_on", note=48, velocity=80, time=0)))
+            events.append((int((b0 + 3.5) * tpb), mido.Message("note_off", note=48, velocity=0, time=0)))
+            # Rapid pulsing inner accompaniment ostinato (C4/E4/G4) in middle register
+            for step in range(16):
+                p = 60 if step % 2 == 0 else 64
+                s = int((b0 + step * 0.25) * tpb)
+                e = int((b0 + step * 0.25 + 0.18) * tpb)
+                events.append((s, mido.Message("note_on", note=p, velocity=80, time=0)))
+                events.append((e, mido.Message("note_off", note=p, velocity=0, time=0)))
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+
+        low_exp = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_ballad", expressiveness=0.7))
+        high_exp = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_ballad", expressiveness=1.7))
+
+        # Middle pulsing dots (pitch 60/64) must NOT be misclassified as melody!
+        misclassified_dots = [
+            d for n, d in zip(parsed.notes, high_exp.details) if n.pitch in (60, 64) and d.role == "melody"
+        ]
+        self.assertEqual(len(misclassified_dots), 0)
+        self.assertGreater(high_exp.stats["humanized_std"], low_exp.stats["humanized_std"])
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)

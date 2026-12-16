@@ -437,9 +437,9 @@ def render_midi_with_sf2(
         start_frame = max(0, int(round(note.start_sec * TARGET_SAMPLE_RATE)))
         hold_frames = max(int(0.03 * TARGET_SAMPLE_RATE), int(round((hold_end - note.start_sec) * TARGET_SAMPLE_RATE)))
 
-        # Musical velocity scaling within and across SF2 layers
-        norm_v = max(0.04, min(1.0, vel / 127.0))
-        vel_gain = (0.20 + 0.80 * (norm_v ** 1.30)) * 0.55
+        # Acoustic piano velocity scaling: wide dynamic contrast between pp whispers and ff peaks
+        norm_v = max(0.03, min(1.0, vel / 127.0))
+        vel_gain = (0.04 + 0.96 * (norm_v ** 2.10)) * 0.78
 
         for zone in zones:
             mono = _render_zone_audio(sf, zone, note.pitch, hold_frames)

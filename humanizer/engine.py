@@ -48,6 +48,7 @@ class HumanizeOptions:
     subdivision_softness: Optional[float] = None
     seed: int = 42
     texture_mode: str = "auto"  # "auto" | "solo" | "accomp"
+    expressiveness: float = 1.25  # 0.5 .. 2.0 macro & micro dynamic contrast multiplier
     sections: List[SectionDirective] = field(default_factory=list)
 
     def resolved(self) -> PopPreset:
@@ -117,7 +118,7 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
     roles = ["inner"] * n_count
     chord_sizes = [1] * n_count
     beats = np.array([n.start_beat for n in notes], dtype=np.float64)
-    ends = np.array([n.start_beat + min(n.duration_beats, 3.0) for n in notes], dtype=np.float64)
+    ends = np.array([n.start_beat + min(n.duration_beats, 6.0) for n in notes], dtype=np.float64)
     pitches = np.array([n.pitch for n in notes], dtype=np.int32)
 
     for i, note in enumerate(notes):
@@ -155,10 +156,44 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
             roles[i] = "melody"
         elif is_bottom_of_onset and note.pitch <= bottom_active + 1 and note.pitch <= 57 and pitch_span >= 5:
             roles[i] = "bass"
-        elif is_top_of_onset and pitch_span >= 10 and note.pitch >= ctx_median + 3:
-            roles[i] = "melody"
         else:
             roles[i] = "inner"
+
+    # Skyline continuity filter: suppress middle-register ostinato/pulsing accompaniment
+    # notes that sit well below the surrounding singing melody line.
+    mel_indices = [i for i, r in enumerate(roles) if r == "melody"]
+    if len(mel_indices) >= 3:
+        mel_beats = np.array([beats[i] for i in mel_indices], dtype=np.float64)
+        mel_ends = np.array([ends[i] for i in mel_indices], dtype=np.float64)
+        mel_pitches = np.array([pitches[i] for i in mel_indices], dtype=np.float64)
+        mel_durs = np.array([notes[i].duration_beats for i in mel_indices], dtype=np.float64)
+
+        for idx in mel_indices:
+            b = beats[idx]
+            p = pitches[idx]
+            dur = notes[idx].duration_beats
+            win = (mel_beats <= b + 2.4) & (mel_ends >= b - 2.4)
+            if not np.any(win):
+                continue
+            win_p = mel_pitches[win]
+            win_d = mel_durs[win]
+            sustained_mask = win_d >= 0.65
+            skyline = (
+                float(np.percentile(win_p[sustained_mask], 75))
+                if np.any(sustained_mask)
+                else float(np.percentile(win_p, 80))
+            )
+            # If this candidate is noticeably lower than the surrounding melody skyline
+            # and is short or pulsing rapidly, it belongs to inner accompaniment.
+            if p <= skyline - 6.0 and dur <= 0.75:
+                roles[idx] = "inner"
+                continue
+
+            # Also check if a higher active note was sounding nearby while this note repeats rapidly
+            near_higher = np.any((beats <= b + 1.2) & (ends >= b - 1.2) & (pitches >= p + 6))
+            same_band_count = int(np.sum((np.abs(beats - b) <= 1.0) & (np.abs(pitches - p) <= 2)))
+            if near_higher and dur <= 0.55 and same_band_count >= 3:
+                roles[idx] = "inner"
 
     return roles, chord_sizes
 
@@ -262,21 +297,62 @@ def _phrase_envelope(
 
         for idx in indices:
             t = (notes[idx].start_beat - start_b) / span
-            # Skewed sine arch peaking near peak_t
+            # Asymmetric musical swell: build expressively into climax, taper warmly at cadence
             if t <= peak_t:
-                phase = 0.5 * math.pi * (t / max(0.05, peak_t))
+                progress = t / max(0.05, peak_t)
+                phase = 0.5 * math.pi * (progress ** 1.15)
             else:
-                phase = 0.5 * math.pi * (1.0 + (t - peak_t) / max(0.05, 1.0 - peak_t))
+                release = (t - peak_t) / max(0.05, 1.0 - peak_t)
+                phase = 0.5 * math.pi * (1.0 + release ** 0.9)
             arch = math.sin(phase)  # 0 -> 1 -> 0
-            # Center around 0 (-0.45 at start/end, +0.55 at peak)
-            arch_delta = (arch - 0.45) * phrase_depth
+            # Wide asymmetrical dynamic swing (-0.52 at start/end up to +0.62 at peak)
+            arch_delta = (arch - 0.45) * (phrase_depth * 1.18)
 
-            # Subtle pitch height expression within phrase
+            # Secondary 2-bar micro-wave so long phrases keep breathing detail
+            sub_wave = math.sin(2.0 * math.pi * t) * (phrase_depth * 0.14) if span >= 6.0 else 0.0
+
+            # Pitch height expression within phrase
             pitch_norm = (notes[idx].pitch - p_min) / p_span
-            contour_delta = (pitch_norm - 0.5) * (phrase_depth * 0.28)
-            env[idx] = arch_delta + contour_delta
+            contour_delta = (pitch_norm - 0.48) * (phrase_depth * 0.36)
+            env[idx] = arch_delta + sub_wave + contour_delta
 
     return env
+
+
+def _melodic_detail_offsets(
+    notes: Sequence[NoteEvent], roles: Sequence[str], phrase_ids: Sequence[int]
+) -> np.ndarray:
+    """Add expressive piano micro-details: leap lean-ins, pickup swells, and phrase-end tapers."""
+    n_count = len(notes)
+    out = np.zeros(n_count, dtype=np.float64)
+    if n_count < 2:
+        return out
+
+    mel_indices = [i for i, r in enumerate(roles) if r == "melody"]
+    for pos, idx in enumerate(mel_indices):
+        cur = notes[idx]
+        if pos > 0:
+            prev = notes[mel_indices[pos - 1]]
+            leap = cur.pitch - prev.pitch
+            # Expressive lean-in on upward melodic leaps
+            if leap >= 4:
+                out[idx] += min(7.0, 2.2 + (leap - 3) * 0.65)
+            elif leap <= -4 and cur.duration_beats >= 0.75:
+                out[idx] -= min(4.5, 1.5 + abs(leap + 3) * 0.35)
+
+            # Phrase-end breathing taper on long descending resolutions
+            is_phrase_end = (
+                pos + 1 == len(mel_indices)
+                or phrase_ids[mel_indices[pos + 1]] != phrase_ids[idx]
+            )
+            if is_phrase_end and cur.duration_beats >= 1.0 and leap <= 0:
+                out[idx] -= 5.5
+
+        # Pickup / anacrusis swell right before beat 1 of a bar
+        if cur.beat_in_bar >= cur.beats_per_bar - 0.65 and cur.duration_beats <= 0.75:
+            out[idx] += 3.5
+
+    return out
 
 
 def _groove_offset(note: NoteEvent, params: PopPreset) -> float:
@@ -336,13 +412,13 @@ def _section_envelope(
         intensity = max(0.2, min(2.0, float(matched.intensity)))
         curve_delta = 0.0
         if curve == "crescendo":
-            curve_delta = (t - 0.4) * 12.0 * intensity
+            curve_delta = (t - 0.42) * 18.0 * intensity
         elif curve == "decrescendo":
-            curve_delta = (0.5 - t) * 12.0 * intensity
+            curve_delta = (0.48 - t) * 18.0 * intensity
         elif curve == "climax":
-            curve_delta = (math.sin(math.pi * min(1.0, t * 1.1)) * 0.7 + 0.3) * 8.0 * intensity
+            curve_delta = (math.sin(math.pi * min(1.0, t * 1.08)) * 0.75 + 0.25) * 11.5 * intensity
         elif curve == "arch":
-            curve_delta = (math.sin(math.pi * t) - 0.4) * 8.0 * intensity
+            curve_delta = (math.sin(math.pi * t) - 0.38) * 12.0 * intensity
         elif curve == "steady":
             curve_delta = 0.0
 
@@ -438,9 +514,11 @@ def humanize_notes(
         else req_texture
     )
 
+    expressiveness = max(0.5, min(2.0, float(opts.expressiveness)))
     phrase_ids = _segment_phrases(notes, roles)
-    phrase_env = _phrase_envelope(notes, phrase_ids, params.phrase_depth)
-    section_env = _section_envelope(notes, opts.sections)
+    phrase_env = _phrase_envelope(notes, phrase_ids, params.phrase_depth * expressiveness)
+    detail_env = _melodic_detail_offsets(notes, roles, phrase_ids) * expressiveness
+    section_env = _section_envelope(notes, opts.sections) * expressiveness
 
     rng = np.random.default_rng(opts.seed)
     raw_velocities = np.zeros(len(notes), dtype=np.float64)
@@ -451,56 +529,63 @@ def humanize_notes(
 
         if effective_texture == "accomp":
             # Pure accompaniment: keep top chord/arpeggio voices gentle and supportive
-            # instead of spiking them like a solo melody, leaving headroom for vocals/lead.
-            v -= 3.0
+            v -= 4.0
             if role == "melody":
-                v += min(3.5, params.melody_boost * 0.20)
+                v += min(4.0, params.melody_boost * 0.22)
             elif role == "bass":
-                v += params.bass_boost * 0.85
+                v += params.bass_boost * 0.90
             else:
-                v -= params.inner_attenuation * 0.50
+                v -= params.inner_attenuation * 0.65
         else:
-            # 1. Solo voice hierarchy (melody sings, bass grounds, inner chords stay soft)
+            # 1. Solo voice hierarchy (melody sings clearly, inner chords stay soft & airy)
             if role == "melody":
-                v += params.melody_boost
+                v += params.melody_boost * (0.9 + 0.1 * expressiveness)
             elif role == "bass":
                 v += params.bass_boost
             else:
-                v -= params.inner_attenuation
+                v -= params.inner_attenuation * (0.9 + 0.15 * expressiveness)
 
         # 2. Chord density compensation (tame thick 4+ note chords)
         if chord_sizes[i] >= 3 and role == "inner":
-            v -= min(8.0, (chord_sizes[i] - 2) * 2.2)
+            v -= min(10.0, (chord_sizes[i] - 2) * 2.6)
 
         # 3. Pop meter groove & subdivision softness
         groove = _groove_offset(note, params)
         if role == "melody" and effective_texture == "solo" and groove < 0:
-            groove *= 0.45  # Solo melody shouldn't drop abruptly on syncopations
-        v += groove
+            groove *= 0.35
+        v += groove * (0.85 + 0.15 * expressiveness)
 
-        # 4. Phrase breath arc + macro section envelope
+        # 4. Phrase breath arc + melodic micro-details + macro section envelope
         if effective_texture == "accomp":
-            v += phrase_env[i] * 0.78
+            v += phrase_env[i] * 0.88
         else:
-            v += phrase_env[i] * (1.0 if role == "melody" else 0.72)
+            v += phrase_env[i] * (1.05 if role == "melody" else 0.78)
+        v += detail_env[i]
         v += section_env[i]
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
         if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":
-            v += min(4.0, (note.duration_beats - 1.5) * 1.4)
+            v += min(5.0, (note.duration_beats - 1.5) * 1.6)
 
         raw_velocities[i] = v
 
-    # 6. Smooth fast runs & arpeggios
-    raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing)
+    # 6. Smooth fast runs & arpeggios gently without washing out accents
+    raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing * 0.75)
 
-    # 7. Blend original dynamics if desired, then add controlled human micro-jitter
+    # 7. Preserve relative original expressive contour when original_blend > 0, plus micro-jitter
     blend = max(0.0, min(1.0, params.original_blend))
+    orig_arr_pre = np.array([n.velocity for n in notes], dtype=np.float64)
+    orig_mean = float(np.mean(orig_arr_pre))
+    orig_std = float(np.std(orig_arr_pre))
     final_velocities: List[int] = []
     details: List[NoteHumanizeDetail] = []
 
     for i, note in enumerate(notes):
-        target = (1.0 - blend) * raw_velocities[i] + blend * float(note.velocity)
+        if orig_std >= 5.0:
+            # Input MIDI already has expression: preserve its relative rise/fall around our sculpted curve
+            target = raw_velocities[i] + blend * (float(note.velocity) - orig_mean) * 1.15
+        else:
+            target = (1.0 - blend) * raw_velocities[i] + blend * float(note.velocity)
         jitter_scale = params.human_jitter * (0.75 if roles[i] == "melody" else 1.1)
         jitter = float(rng.normal(0.0, max(0.0, jitter_scale)))
         clamped = _soft_clamp(target + jitter, params.min_velocity, params.max_velocity)
@@ -541,6 +626,7 @@ def humanize_notes(
         "bass_avg": _avg_for("bass"),
         "texture_mode": req_texture,
         "effective_texture": effective_texture,
+        "expressiveness": expressiveness,
     }
 
     return HumanizeResult(
