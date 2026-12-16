@@ -485,6 +485,75 @@ class TestMidiIoAndEngine(unittest.TestCase):
         self.assertGreater(len(bal_same_beat_diffs), 0)
         self.assertLessEqual(abs(sum(bal_same_beat_diffs) / len(bal_same_beat_diffs)), 4.0)
 
+    def test_simultaneous_chord_keeps_same_phrase_and_accomp_no_top_spike(self) -> None:
+        from humanizer.midi_io import NoteEvent
+
+        # Bars 0-2 continuous motion, then a 1.5-beat melody gap before a 3-note chord at beat 12.0
+        notes = []
+        idx = 0
+        tpb = 480
+        for step in range(10):
+            beat = float(step)
+            p = 72 if step < 8 else 60
+            notes.append(
+                NoteEvent(
+                    index=idx,
+                    track=0,
+                    msg_index=idx,
+                    channel=0,
+                    pitch=p,
+                    velocity=60,
+                    start_tick=int(beat * tpb),
+                    end_tick=int((beat + 0.8) * tpb),
+                    start_sec=beat * 0.5,
+                    end_sec=(beat + 0.8) * 0.5,
+                    start_beat=beat,
+                    duration_beats=0.8,
+                    bar_index=int(beat // 4),
+                    beat_in_bar=beat % 4.0,
+                    beats_per_bar=4.0,
+                )
+            )
+            idx += 1
+
+        # 3-note simultaneous chord at beat 12.0 (bar 3, beat 0)
+        chord_indices = []
+        for pitch in (60, 64, 72):
+            chord_indices.append(idx)
+            notes.append(
+                NoteEvent(
+                    index=idx,
+                    track=0,
+                    msg_index=idx,
+                    channel=0,
+                    pitch=pitch,
+                    velocity=60,
+                    start_tick=int(12.0 * tpb),
+                    end_tick=int(13.0 * tpb),
+                    start_sec=6.0,
+                    end_sec=6.5,
+                    start_beat=12.0,
+                    duration_beats=1.0,
+                    bar_index=3,
+                    beat_in_bar=0.0,
+                    beats_per_bar=4.0,
+                )
+            )
+            idx += 1
+
+        accomp_res = humanize_notes(notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="accomp", seed=42))
+        balanced_res = humanize_notes(notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="balanced", seed=42))
+
+        self.assertEqual(accomp_res.stats["engine_version"], 3)
+        chord_phrases = {accomp_res.details[i].phrase_id for i in chord_indices}
+        self.assertEqual(len(chord_phrases), 1)
+
+        accomp_chord_vels = [accomp_res.velocities[i] for i in chord_indices]
+        self.assertLessEqual(max(accomp_chord_vels) - min(accomp_chord_vels), 8)
+
+        bal_chord_vels = [balanced_res.velocities[i] for i in chord_indices]
+        self.assertLessEqual(max(bal_chord_vels) - min(bal_chord_vels), 6)
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)

@@ -331,36 +331,50 @@ def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[i
     if not notes:
         return []
 
-    phrase_ids = [0] * len(notes)
+    n_count = len(notes)
+    phrase_ids = [0] * n_count
     current_phrase = 0
     last_melody_end = notes[0].start_beat + notes[0].duration_beats
     phrase_start_bar = notes[0].bar_index
 
-    for i in range(1, len(notes)):
-        prev = notes[i - 1]
-        cur = notes[i]
-        gap = cur.start_beat - prev.start_beat
-        melody_gap = cur.start_beat - last_melody_end if roles[i] == "melody" else 0.0
-        bars_in_phrase = cur.bar_index - phrase_start_bar
+    i = 0
+    while i < n_count:
+        j = i + 1
+        while j < n_count and (notes[j].start_beat - notes[i].start_beat) <= 0.08:
+            j += 1
 
-        should_split = (
-            gap >= 1.75
-            or (roles[i] == "melody" and melody_gap >= 1.15 and bars_in_phrase >= 2)
-            or (bars_in_phrase >= 8 and cur.beat_in_bar < 0.25 and roles[i] in ("melody", "bass"))
-        )
-        if should_split:
-            current_phrase += 1
-            phrase_start_bar = cur.bar_index
+        if i > 0:
+            cur = notes[i]
+            gap = cur.start_beat - notes[i - 1].start_beat
+            has_melody = any(roles[k] == "melody" for k in range(i, j))
+            has_mel_or_bass = any(roles[k] in ("melody", "bass") for k in range(i, j))
+            melody_gap = (cur.start_beat - last_melody_end) if has_melody else 0.0
+            bars_in_phrase = cur.bar_index - phrase_start_bar
 
-        phrase_ids[i] = current_phrase
-        if roles[i] == "melody":
-            last_melody_end = max(last_melody_end, cur.start_beat + cur.duration_beats)
+            should_split = (
+                gap >= 1.75
+                or (has_melody and melody_gap >= 1.15 and bars_in_phrase >= 2)
+                or (bars_in_phrase >= 8 and cur.beat_in_bar < 0.25 and has_mel_or_bass)
+            )
+            if should_split:
+                current_phrase += 1
+                phrase_start_bar = cur.bar_index
+
+        for k in range(i, j):
+            phrase_ids[k] = current_phrase
+            if roles[k] == "melody":
+                last_melody_end = max(last_melody_end, notes[k].start_beat + notes[k].duration_beats)
+
+        i = j
 
     return phrase_ids
 
 
 def _phrase_envelope(
-    notes: Sequence[NoteEvent], phrase_ids: Sequence[int], phrase_depth: float
+    notes: Sequence[NoteEvent],
+    phrase_ids: Sequence[int],
+    phrase_depth: float,
+    enable_pitch_contour: bool = True,
 ) -> np.ndarray:
     """Compute look-ahead phrase shaping: forward crescendos when building, arches when stable."""
     n_count = len(notes)
@@ -436,8 +450,11 @@ def _phrase_envelope(
                     arch = 0.32 + 0.68 * math.cos(0.5 * math.pi * (release ** 0.95))
                 arch_delta = (arch - 0.50) * phrase_depth
 
-            pitch_norm = (notes[idx].pitch - p_min) / p_span
-            contour_delta = (pitch_norm - 0.48) * (phrase_depth * 0.30)
+            if enable_pitch_contour:
+                pitch_norm = (notes[idx].pitch - p_min) / p_span
+                contour_delta = (pitch_norm - 0.48) * (phrase_depth * 0.30)
+            else:
+                contour_delta = 0.0
             env[idx] = arch_delta + contour_delta
 
     return env
@@ -673,7 +690,12 @@ def humanize_notes(
 
     expressiveness = max(0.5, min(2.0, float(opts.expressiveness)))
     phrase_ids = _segment_phrases(notes, roles)
-    phrase_env = _phrase_envelope(notes, phrase_ids, params.phrase_depth * expressiveness)
+    phrase_env = _phrase_envelope(
+        notes,
+        phrase_ids,
+        params.phrase_depth * expressiveness,
+        enable_pitch_contour=(effective_texture == "solo"),
+    )
     detail_env = _melodic_detail_offsets(notes, roles, phrase_ids) * expressiveness
     section_env = _section_envelope(notes, opts.sections) * expressiveness
 
@@ -815,6 +837,7 @@ def humanize_notes(
         "texture_mode": req_texture,
         "effective_texture": effective_texture,
         "expressiveness": expressiveness,
+        "engine_version": 3,
     }
 
     return HumanizeResult(

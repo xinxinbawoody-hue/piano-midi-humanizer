@@ -320,11 +320,16 @@
       const eff = data.stats.effective_texture || "solo";
       const req = data.stats.texture_mode || "auto";
       const selectedMode = els.selTextureMode.value;
-      if (selectedMode === "balanced" && req !== "balanced") {
+      const engineVer = Number(data.stats.engine_version || 1);
+      if (engineVer < 3 || (selectedMode === "balanced" && req !== "balanced")) {
         els.textureBadge.textContent = "需重启后台生效";
         els.textureBadge.style.color = "var(--amber, #d97706)";
         els.textureStatusText.textContent =
-          "检测到后台 Python 服务仍是旧版本，已暂时回退为自动识别。请关闭黑色命令行窗口，重新双击桌面快捷方式「流行钢琴 MIDI 拟人化」启动后再试！";
+          "⚠️ 检测到你电脑后台运行着旧版引擎窗口！请先关掉黑色命令行窗口，再重新双击桌面快捷方式「流行钢琴 MIDI 拟人化」重启服务，最新算法才会生效。";
+        showBanner(
+          "⚠️ 检测到后台服务未重启（当前仍是旧版算法）：请关闭黑色命令行窗口后，再双击桌面「流行钢琴 MIDI 拟人化」重启并刷新页面！",
+          "error"
+        );
       } else if (eff === "balanced") {
         els.textureBadge.textContent = "均衡自然模式";
         els.textureBadge.style.color = "var(--green)";
