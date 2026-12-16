@@ -249,7 +249,7 @@
       melody_boost: Number(els.rngMelodyBoost.value),
       inner_attenuation: Number(els.rngInnerAtten.value),
       phrase_depth: Number(els.rngPhraseDepth.value),
-      expressiveness: Number(els.rngExpressiveness ? els.rngExpressiveness.value : 1.25),
+      expressiveness: Number(els.rngExpressiveness ? els.rngExpressiveness.value : 1.0),
       groove_strength: Number(els.rngGroove.value),
       human_jitter: Number(els.rngJitter.value),
       original_blend: Number(els.rngOrigBlend.value) / 100,

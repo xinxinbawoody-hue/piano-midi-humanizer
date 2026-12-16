@@ -48,7 +48,7 @@ class HumanizeOptions:
     subdivision_softness: Optional[float] = None
     seed: int = 42
     texture_mode: str = "auto"  # "auto" | "solo" | "accomp"
-    expressiveness: float = 1.25  # 0.5 .. 2.0 macro & micro dynamic contrast multiplier
+    expressiveness: float = 1.0  # 0.5 .. 2.0 macro & micro dynamic contrast multiplier
     sections: List[SectionDirective] = field(default_factory=list)
 
     def resolved(self) -> PopPreset:
@@ -128,8 +128,9 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
         onset_indices = np.where(onset_mask)[0]
         chord_sizes[i] = int(len(onset_indices))
 
-        # Active texture window: notes sounding now or attacked nearby
-        active_mask = (beats <= b + 0.08) & (ends >= b - 0.02)
+        # Active texture window: simultaneous notes OR genuinely overlapping sustained notes
+        # (prevents slightly legato 16th notes from falsely masking the next melody note)
+        active_mask = ((beats <= b + 0.05) & (ends >= b + 0.07)) | (np.abs(beats - b) <= 0.05)
         active_pitches = pitches[active_mask]
         if len(active_pitches) == 0:
             active_pitches = np.array([note.pitch])
@@ -183,10 +184,11 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
             core_med = float(np.median(mel_pitches[ctx_mask]))
             burst_pitches = [pitches[idx] for idx in cur_burst]
             max_excursion = max(burst_pitches) - core_med
-            # Rapid ornamental flourish shooting >= 7 semitones above core melody & returning
-            if max_excursion >= 7.0 and (pitches[cur_burst[0]] <= core_med + 5 or pitches[cur_burst[-1]] <= core_med + 5):
+            # Only suppress extreme ornamental arpeggios shooting >= 9 semitones above core melody,
+            # and ONLY demote the upper ornamental excursion notes (never the core melody register!).
+            if max_excursion >= 9.0 and (pitches[cur_burst[0]] <= core_med + 5 or pitches[cur_burst[-1]] <= core_med + 5):
                 for idx in cur_burst:
-                    if pitches[idx] >= core_med + 4 or notes[idx].duration_beats <= 0.32:
+                    if pitches[idx] >= core_med + 5:
                         roles[idx] = "inner"
 
         for k, idx in enumerate(mel_indices):
@@ -242,7 +244,31 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
                 if abs(next_mel_p - p) > 5:
                     roles[idx] = "inner"
 
-    # 3. Octave doubling pass (e.g. Pop Chorus right-hand C5 + C6 octave melody)
+    # 3. Upper-line continuity recovery: prevent short alternating 16th motifs from splitting
+    sustained_flags = np.array([n.duration_beats >= 0.50 for n in notes], dtype=bool)
+    for i in range(n_count):
+        if roles[i] != "inner" or pitches[i] < 60:
+            continue
+        b = beats[i]
+        p = pitches[i]
+        onset_m = np.abs(beats - b) <= 0.05
+        if p < int(np.max(pitches[onset_m])):
+            continue
+        covered_by_sustained = np.any(sustained_flags & (beats <= b + 0.04) & (ends >= b + 0.06) & (pitches >= p + 2))
+        if covered_by_sustained:
+            continue
+        near_mel_left = any(
+            roles[j] == "melody" and 0.04 < b - beats[j] <= 0.65 and abs(pitches[j] - p) <= 7
+            for j in range(max(0, i - 10), i)
+        )
+        near_mel_right = any(
+            roles[j] == "melody" and 0.04 < beats[j] - b <= 0.65 and abs(pitches[j] - p) <= 7
+            for j in range(i + 1, min(n_count, i + 11))
+        )
+        if near_mel_left and near_mel_right:
+            roles[i] = "melody"
+
+    # 4. Octave doubling pass (e.g. Pop Chorus right-hand C5 + C6 octave melody)
     # Require rhythmic/duration similarity so short 16th-note inner ostinatos aren't mistaken for octaves.
     mel_set = {i for i, r in enumerate(roles) if r == "melody"}
     for idx in list(mel_set):
@@ -686,24 +712,45 @@ def humanize_notes(
             groove *= 0.15  # Keep singing melody line smooth across syncopations
         v += groove * (0.85 + 0.15 * expressiveness)
 
-        # 4. Phrase breath arc + melodic micro-details + macro section envelope
+        # 4. Phrase breath arc + melodic micro-details + role-weighted macro section envelope
+        # Inner accompaniment swells much more gently in loud choruses so it never buries the melody.
         if effective_texture == "accomp":
-            v += phrase_env[i] * 0.88
+            v += phrase_env[i] * 0.78 + section_env[i] * 0.72
         else:
-            v += phrase_env[i] * (1.05 if role == "melody" else 0.78)
+            if role == "melody":
+                v += phrase_env[i] * 0.95 + section_env[i] * 0.95
+            elif role == "bass":
+                v += phrase_env[i] * 0.65 + section_env[i] * 0.68
+            else:
+                v += phrase_env[i] * 0.50 + section_env[i] * 0.48
         v += detail_env[i]
-        v += section_env[i]
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
         if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":
-            v += min(4.5, (note.duration_beats - 1.5) * 1.4)
+            v += min(4.0, (note.duration_beats - 1.5) * 1.2)
 
         raw_velocities[i] = v
 
-    # 6. Smooth melody phrase continuity & fast accompaniment runs
+    # 6. Smooth melody phrase continuity & fast accompaniment runs (human finger inertia)
     if effective_texture == "solo":
         raw_velocities = _smooth_melody_line(notes, roles, phrase_ids, raw_velocities)
-    raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing * 0.75)
+    raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing)
+
+    # 6b. Enforce clear melody-above-accompaniment headroom in solo mode
+    if effective_texture == "solo":
+        mel_idxs = [i for i, r in enumerate(roles) if r == "melody"]
+        if mel_idxs:
+            mel_beats_arr = np.array([notes[i].start_beat for i in mel_idxs], dtype=np.float64)
+            mel_vels_arr = np.array([raw_velocities[i] for i in mel_idxs], dtype=np.float64)
+            for i in range(len(notes)):
+                if roles[i] == "inner":
+                    b = notes[i].start_beat
+                    win = np.abs(mel_beats_arr - b) <= 1.5
+                    if np.any(win):
+                        local_mel = float(np.mean(mel_vels_arr[win]))
+                        max_inner = local_mel - 13.0
+                        if raw_velocities[i] > max_inner:
+                            raw_velocities[i] = max_inner - (raw_velocities[i] - max_inner) * 0.25
 
     # 7. Preserve relative original expressive contour when original_blend > 0, plus micro-jitter
     blend = max(0.0, min(1.0, params.original_blend))

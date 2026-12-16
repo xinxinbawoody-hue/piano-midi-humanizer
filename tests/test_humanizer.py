@@ -326,6 +326,51 @@ class TestMidiIoAndEngine(unittest.TestCase):
         # End of pre-chorus phrase pushes higher than its start instead of collapsing weak
         self.assertGreater(sum(p0_mel[-3:]) / 3.0, sum(p0_mel[:3]) / 3.0)
 
+    def test_legato_16th_melody_motif_stays_unbroken_and_chorus_keeps_headroom(self) -> None:
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(84), time=0))
+
+        events = []
+
+        def add(pitch: int, sb: float, dur: float) -> None:
+            events.append((int(sb * tpb), mido.Message("note_on", note=pitch, velocity=85, time=0)))
+            events.append((int((sb + dur) * tpb), mido.Message("note_off", note=pitch, velocity=0, time=0)))
+
+        # Bars 0-3: slightly legato 16th-note zig-zag motif (67 <-> 64) with brief 72 bell hits + bass + inner pulse
+        for bar in range(4):
+            b0 = bar * 4.0
+            add(48, b0, 2.0)
+            add(43, b0 + 2.0, 2.0)
+            add(60, b0, 1.8)
+            add(60, b0 + 2.0, 1.8)
+            for step in range(16):
+                sb = b0 + step * 0.25
+                if step % 4 == 2:
+                    add(74, sb, 0.24)
+                else:
+                    add(67 if step % 2 == 0 else 64, sb, 0.27)  # slight 0.02-beat legato overlap
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+        res = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_chorus"))
+
+        top_motif = [d.role for n, d in zip(parsed.notes, res.details) if n.pitch in (64, 67, 74)]
+        self.assertGreater(len(top_motif), 40)
+        self.assertTrue(all(r == "melody" for r in top_motif))
+        # Melody maintains clear headroom above inner accompaniment even in Pop Chorus
+        self.assertGreaterEqual(res.stats["melody_avg"] - res.stats["inner_avg"], 12.0)
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)

@@ -121,7 +121,7 @@ def process_humanize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         subdivision_softness=_opt_float("subdivision_softness"),
         seed=int(opt_dict.get("seed", 42)),
         texture_mode=str(opt_dict.get("texture_mode", "auto")),
-        expressiveness=float(opt_dict.get("expressiveness", 1.25)),
+        expressiveness=float(opt_dict.get("expressiveness", 1.0)),
         sections=sections,
     )
 
