@@ -81,8 +81,13 @@
     playTime: document.getElementById("playTime"),
     totalTime: document.getElementById("totalTime"),
     pianoCanvas: document.getElementById("pianoCanvas"),
+    canvasStage: document.getElementById("canvasStage"),
     canvasWrap: document.getElementById("canvasWrap"),
+    canvasSpacer: document.getElementById("canvasSpacer"),
     canvasEmpty: document.getElementById("canvasEmpty"),
+    selReverbType: document.getElementById("selReverbType"),
+    rngReverbMix: document.getElementById("rngReverbMix"),
+    valReverbMix: document.getElementById("valReverbMix"),
     chkFollowPlayhead: document.getElementById("chkFollowPlayhead"),
     zoomBadge: document.getElementById("zoomBadge"),
     btnResetZoom: document.getElementById("btnResetZoom"),
@@ -312,7 +317,7 @@
     }
 
     els.canvasEmpty.classList.add("hidden");
-    els.canvasWrap.classList.remove("hidden");
+    els.canvasStage.classList.remove("hidden");
     els.noteInspector.classList.remove("hidden");
 
     refreshInspectorUi();
@@ -457,9 +462,9 @@
   // Canvas Piano Roll + Sustain Pedal Lane + Velocity Chart
   // =========================================================
   function getCanvasGeometry() {
-    const wrapW = Math.max(760, els.canvasWrap.clientWidth || 860);
+    const viewW = Math.max(320, els.canvasStage.clientWidth || 860);
     const totalSec = Math.max(4, state.summary ? state.summary.duration_sec : 12);
-    const width = Math.max(wrapW, Math.round(totalSec * state.pxPerSec));
+    const width = Math.max(viewW, Math.round(totalSec * state.pxPerSec));
     const height = 460;
     const rollTop = 24;
     const rollHeight = 224;
@@ -467,11 +472,12 @@
     const pedalHeight = 22;
     const velTop = 294;
     const velHeight = 144;
-    const padLeft = 42;
+    const padLeft = 44;
     const padRight = 24;
     const plotW = width - padLeft - padRight;
     return {
       width,
+      viewW,
       height,
       rollTop,
       rollHeight,
@@ -483,6 +489,16 @@
       padRight,
       plotW,
       totalSec,
+    };
+  }
+
+  function getWorldPointer(e) {
+    const rect = els.pianoCanvas.getBoundingClientRect();
+    const scrollX = els.canvasWrap ? els.canvasWrap.scrollLeft : 0;
+    return {
+      mx: e.clientX - rect.left + scrollX,
+      my: e.clientY - rect.top,
+      viewMx: e.clientX - rect.left,
     };
   }
 
@@ -498,14 +514,22 @@
     const dpr = window.devicePixelRatio || 1;
     const g = getCanvasGeometry();
 
-    canvas.width = g.width * dpr;
-    canvas.height = g.height * dpr;
-    canvas.style.width = `${g.width}px`;
+    // Update virtual scrollbar width while keeping actual <canvas> strictly bounded to viewport width!
+    els.canvasSpacer.style.width = `${g.width}px`;
+    const scrollX = els.canvasWrap ? els.canvasWrap.scrollLeft : 0;
+    const viewW = g.viewW;
+
+    const targetPixelW = Math.round(viewW * dpr);
+    const targetPixelH = Math.round(g.height * dpr);
+    if (canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
+      canvas.width = targetPixelW;
+      canvas.height = targetPixelH;
+    }
     canvas.style.height = `${g.height}px`;
 
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, g.width, g.height);
+    ctx.clearRect(0, 0, viewW, g.height);
 
     const minPitch = Math.max(21, (state.summary.min_pitch || 48) - 3);
     const maxPitch = Math.min(108, (state.summary.max_pitch || 84) + 3);
@@ -514,25 +538,21 @@
 
     // Background
     ctx.fillStyle = "#0b0e14";
-    ctx.fillRect(0, 0, g.width, g.height);
+    ctx.fillRect(0, 0, viewW, g.height);
 
-    // Octave lines
+    // Horizontal octave grid lines
     for (let p = minPitch; p <= maxPitch; p++) {
       if (p % 12 === 0) {
         const y = g.rollTop + g.rollHeight - ((p - minPitch + 0.5) / pitchRange) * g.rollHeight;
         ctx.strokeStyle = "rgba(255,255,255,0.06)";
         ctx.beginPath();
         ctx.moveTo(g.padLeft, y);
-        ctx.lineTo(g.width - g.padRight, y);
+        ctx.lineTo(viewW, y);
         ctx.stroke();
-
-        ctx.fillStyle = "#64748b";
-        ctx.font = "10px sans-serif";
-        ctx.fillText(pitchToName(p), 6, y + 3);
       }
     }
 
-    // Bar markers
+    // Bar markers (cull outside viewport)
     const bpm = state.summary.bpm || 120;
     const bpb = state.notes[0] ? state.notes[0].beats_per_bar : 4;
     const barSec = (60 / bpm) * bpb;
@@ -542,42 +562,41 @@
     for (let bar = 0; bar <= totalBars; bar++) {
       const t = bar * barSec;
       if (t > g.totalSec + 0.1) break;
-      const x = g.padLeft + (t / g.totalSec) * g.plotW;
+      const sx = g.padLeft + (t / g.totalSec) * g.plotW - scrollX;
+      if (sx < g.padLeft - 20 || sx > viewW + 20) continue;
       ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
       ctx.beginPath();
-      ctx.moveTo(x, g.rollTop);
-      ctx.lineTo(x, g.velTop + g.velHeight);
+      ctx.moveTo(sx, g.rollTop);
+      ctx.lineTo(sx, g.velTop + g.velHeight);
       ctx.stroke();
       if (bar < totalBars) {
         ctx.fillStyle = "#64748b";
-        ctx.fillText(`${bar + 1}`, x + 4, 14);
+        ctx.fillText(`${bar + 1}`, sx + 4, 14);
       }
     }
 
-    // Pedal lane background + label
+    // Pedal lane background
     ctx.fillStyle = "rgba(168, 85, 247, 0.06)";
-    ctx.fillRect(g.padLeft, g.pedalTop, g.plotW, g.pedalHeight);
-    ctx.fillStyle = "#a855f7";
-    ctx.font = "10px sans-serif";
-    ctx.fillText("踏板", 8, g.pedalTop + 14);
+    ctx.fillRect(g.padLeft, g.pedalTop, viewW - g.padLeft, g.pedalHeight);
 
-    // Draw Sustain Pedal segments
+    // Draw visible Sustain Pedal segments
     const activePedals =
       state.isPlaying && state.playMode === "original" ? state.originalPedals : state.humanizedPedals;
     activePedals.forEach((seg) => {
-      const px = g.padLeft + (seg.start_sec / g.totalSec) * g.plotW;
+      const sx = g.padLeft + (seg.start_sec / g.totalSec) * g.plotW - scrollX;
       const pw = Math.max(3, ((seg.end_sec - seg.start_sec) / g.totalSec) * g.plotW);
+      if (sx + pw < g.padLeft - 4 || sx > viewW + 4) return;
       ctx.fillStyle = "rgba(168, 85, 247, 0.42)";
-      ctx.fillRect(px, g.pedalTop + 4, pw, g.pedalHeight - 8);
+      ctx.fillRect(sx, g.pedalTop + 4, pw, g.pedalHeight - 8);
       ctx.strokeStyle = "rgba(192, 132, 252, 0.85)";
-      ctx.strokeRect(px, g.pedalTop + 4, pw, g.pedalHeight - 8);
+      ctx.strokeRect(sx, g.pedalTop + 4, pw, g.pedalHeight - 8);
     });
 
     // Velocity guides
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.beginPath();
     ctx.moveTo(g.padLeft, g.velTop - 7);
-    ctx.lineTo(g.width - g.padRight, g.velTop - 7);
+    ctx.lineTo(viewW, g.velTop - 7);
     ctx.stroke();
 
     [32, 64, 96, 127].forEach((v) => {
@@ -585,16 +604,16 @@
       ctx.strokeStyle = "rgba(255,255,255,0.05)";
       ctx.beginPath();
       ctx.moveTo(g.padLeft, y);
-      ctx.lineTo(g.width - g.padRight, y);
+      ctx.lineTo(viewW, y);
       ctx.stroke();
-      ctx.fillStyle = "#64748b";
-      ctx.fillText(String(v), 8, y + 3);
     });
 
-    // Notes in Piano Roll
+    // Notes in Piano Roll (viewport culled)
     state.notes.forEach((n) => {
-      const x = g.padLeft + (n.start_sec / g.totalSec) * g.plotW;
+      const sx = g.padLeft + (n.start_sec / g.totalSec) * g.plotW - scrollX;
       const w = Math.max(3, ((n.end_sec - n.start_sec) / g.totalSec) * g.plotW);
+      if (sx + w < g.padLeft - 12 || sx > viewW + 12) return;
+
       const y =
         g.rollTop +
         g.rollHeight -
@@ -606,28 +625,29 @@
       const alpha = 0.35 + (n.new_velocity / 127) * 0.65;
 
       ctx.fillStyle = roleColor(n.role, Math.min(1, alpha));
-      ctx.fillRect(x, y, w, noteH);
+      ctx.fillRect(sx, y, w, noteH);
       if (isSelected) {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2;
-        ctx.strokeRect(x - 1, y - 1, w + 2, noteH + 2);
-        // Right resize grip indicator
+        ctx.strokeRect(sx - 1, y - 1, w + 2, noteH + 2);
         ctx.fillStyle = "#ffffff";
-        ctx.fillRect(x + w - 3, y, 3, noteH);
+        ctx.fillRect(sx + w - 3, y, 3, noteH);
         ctx.lineWidth = 1;
       } else if (isHovered) {
         ctx.strokeStyle = "rgba(255,255,255,0.75)";
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(x - 1, y - 1, w + 2, noteH + 2);
+        ctx.strokeRect(sx - 1, y - 1, w + 2, noteH + 2);
         ctx.lineWidth = 1;
       }
     });
 
-    // Fan simultaneous chord velocity stems slightly horizontally so overlapping notes are visible & grabbable
+    // Fan simultaneous chord velocity stems slightly horizontally (viewport culled)
     const stemLayouts = computeStemLayouts(g);
     const drawStem = (item) => {
       const n = item.note;
-      const sx = item.stemX;
+      const sx = item.stemX - scrollX;
+      if (sx < g.padLeft - 10 || sx > viewW + 10) return;
+
       const isHovered = state.hoveredNote === n;
       const isSelected = state.selectedNote === n;
 
@@ -660,15 +680,42 @@
 
     // Playback cursor
     if (state.isPlaying || state.playCursorSec > 0) {
-      const px = g.padLeft + (state.playCursorSec / g.totalSec) * g.plotW;
-      ctx.strokeStyle = "#f87171";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(px, 16);
-      ctx.lineTo(px, g.velTop + g.velHeight);
-      ctx.stroke();
-      ctx.lineWidth = 1;
+      const px = g.padLeft + (state.playCursorSec / g.totalSec) * g.plotW - scrollX;
+      if (px >= g.padLeft - 2 && px <= viewW + 2) {
+        ctx.strokeStyle = "#f87171";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, 16);
+        ctx.lineTo(px, g.velTop + g.velHeight);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
     }
+
+    // Pinned left axis gutter so pitch/pedal/velocity labels stay visible at any scroll/zoom
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, g.padLeft - 2, g.height);
+    ctx.strokeStyle = "#242c3c";
+    ctx.beginPath();
+    ctx.moveTo(g.padLeft - 2, 0);
+    ctx.lineTo(g.padLeft - 2, g.height);
+    ctx.stroke();
+
+    ctx.font = "10px sans-serif";
+    for (let p = minPitch; p <= maxPitch; p++) {
+      if (p % 12 === 0) {
+        const y = g.rollTop + g.rollHeight - ((p - minPitch + 0.5) / pitchRange) * g.rollHeight;
+        ctx.fillStyle = "#64748b";
+        ctx.fillText(pitchToName(p), 6, y + 3);
+      }
+    }
+    ctx.fillStyle = "#a855f7";
+    ctx.fillText("踏板", 8, g.pedalTop + 14);
+    [32, 64, 96, 127].forEach((v) => {
+      const y = g.velTop + g.velHeight - (v / 127) * g.velHeight;
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(String(v), 8, y + 3);
+    });
   }
 
   function computeStemLayouts(g) {
@@ -948,9 +995,7 @@
 
   els.pianoCanvas.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || !state.notes.length || !state.summary) return;
-    const rect = els.pianoCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const { mx, my } = getWorldPointer(e);
     const hit = hitTestCanvas(mx, my);
 
     if (hit.zone === "velocity") {
@@ -998,9 +1043,7 @@
 
   window.addEventListener("mousemove", (e) => {
     if (!state.drag || !state.summary) return;
-    const rect = els.pianoCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const { mx, my } = getWorldPointer(e);
     const d = state.drag;
 
     if (d.type === "velocity") {
@@ -1059,9 +1102,7 @@
 
   els.pianoCanvas.addEventListener("dblclick", (e) => {
     if (!state.summary) return;
-    const rect = els.pianoCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const { mx, my } = getWorldPointer(e);
     const hit = hitTestCanvas(mx, my);
     if (hit.zone !== "roll_empty") return;
 
@@ -1094,9 +1135,7 @@
 
   els.pianoCanvas.addEventListener("mousemove", (e) => {
     if (state.drag || !state.notes.length || !state.summary) return;
-    const rect = els.pianoCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const { mx, my } = getWorldPointer(e);
     const hit = hitTestCanvas(mx, my);
 
     if (hit.zone === "note_resize") {
@@ -1127,6 +1166,46 @@
   // =========================================================
   // Audio Playback: SF2 True Piano Sampler + Fallback Synth
   // =========================================================
+  function buildReverbImpulse(ctx, reverbType) {
+    const specs = {
+      room: { duration: 1.15, decay: 3.1, preDelay: 0.008 },
+      hall: { duration: 2.2, decay: 2.4, preDelay: 0.018 },
+      cathedral: { duration: 3.4, decay: 1.9, preDelay: 0.028 },
+    };
+    const cfg = specs[reverbType] || specs.hall;
+    const rate = ctx.sampleRate;
+    const length = Math.floor(rate * cfg.duration);
+    const preFrames = Math.floor(rate * cfg.preDelay);
+    const impulse = ctx.createBuffer(2, length, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = preFrames; i < length; i++) {
+        const t = (i - preFrames) / Math.max(1, length - preFrames);
+        const env = Math.pow(1 - t, cfg.decay);
+        data[i] = (Math.random() * 2 - 1) * env * 0.45;
+      }
+    }
+    return impulse;
+  }
+
+  function updateReverbMix() {
+    const mixVal = Number(els.rngReverbMix ? els.rngReverbMix.value : 28);
+    if (els.valReverbMix) {
+      els.valReverbMix.textContent = `${mixVal}%`;
+    }
+    if (!state.masterGain || !state.audioCtx) return;
+    const mix = Math.max(0, Math.min(1, mixVal / 100));
+    const now = state.audioCtx.currentTime;
+    state.masterGain.dry.gain.setTargetAtTime(1.0 - mix * 0.28, now, 0.02);
+    state.masterGain.wetGain.gain.setTargetAtTime(mix * 1.25, now, 0.02);
+  }
+
+  function rebuildReverbType() {
+    if (!state.audioCtx || !state.masterGain) return;
+    const reverbType = els.selReverbType ? els.selReverbType.value : "hall";
+    state.masterGain.convolver.buffer = buildReverbImpulse(state.audioCtx, reverbType);
+  }
+
   function ensureAudioContext() {
     if (!state.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1134,29 +1213,41 @@
       const master = ctx.createGain();
       master.gain.value = 0.88;
 
-      const rate = ctx.sampleRate;
-      const length = Math.floor(rate * 1.15);
-      const impulse = ctx.createBuffer(2, length, rate);
-      for (let ch = 0; ch < 2; ch++) {
-        const data = impulse.getChannelData(ch);
-        for (let i = 0; i < length; i++) {
-          data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2.8) * 0.32;
-        }
-      }
-      const convolver = ctx.createConvolver();
-      convolver.buffer = impulse;
-      const wetGain = ctx.createGain();
-      wetGain.gain.value = 0.22;
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = 0.94;
+      const inputBus = ctx.createGain();
+      inputBus.gain.value = 1.0;
 
+      const convolver = ctx.createConvolver();
+      const reverbType = els.selReverbType ? els.selReverbType.value : "hall";
+      convolver.buffer = buildReverbImpulse(ctx, reverbType);
+
+      // Warm damping filter on reverb tail so piano stays silky, never harsh
+      const dampFilter = ctx.createBiquadFilter();
+      dampFilter.type = "lowpass";
+      dampFilter.frequency.value = 4600;
+
+      const wetGain = ctx.createGain();
+      const dryGain = ctx.createGain();
+
+      inputBus.connect(dryGain);
       dryGain.connect(master);
-      convolver.connect(wetGain);
+
+      inputBus.connect(convolver);
+      convolver.connect(dampFilter);
+      dampFilter.connect(wetGain);
       wetGain.connect(master);
+
       master.connect(ctx.destination);
 
       state.audioCtx = ctx;
-      state.masterGain = { root: master, dry: dryGain, wet: convolver };
+      state.masterGain = {
+        root: master,
+        input: inputBus,
+        dry: dryGain,
+        wet: inputBus,
+        wetGain,
+        convolver,
+      };
+      updateReverbMix();
     }
     if (state.audioCtx.state === "suspended") {
       state.audioCtx.resume();
@@ -1247,8 +1338,7 @@
     osc2.connect(osc2Gain);
     osc2Gain.connect(filter);
     filter.connect(env);
-    env.connect(state.masterGain.dry);
-    env.connect(state.masterGain.wet);
+    env.connect(state.masterGain.input);
 
     osc1.start(when);
     osc2.start(when);
@@ -1352,7 +1442,7 @@
     const ctx = state.audioCtx;
     const src = ctx.createBufferSource();
     src.buffer = audioBuf;
-    src.connect(state.masterGain.root);
+    src.connect(state.masterGain.input);
 
     const safeOffset = Math.max(0, Math.min(Math.max(0, audioBuf.duration - 0.05), offsetSec));
     state.activeBufferSource = src;
@@ -1616,6 +1706,7 @@
       // Give the user 2.5s of freedom to inspect other bars before auto-follow resumes
       state.manualScrollCooldownUntil = performance.now() + 2500;
     }
+    if (state.notes.length) drawCanvas();
   });
 
   els.pianoCanvas.addEventListener("click", (e) => {
@@ -1624,9 +1715,7 @@
       return;
     }
     if (!state.summary) return;
-    const rect = els.pianoCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const { mx, my } = getWorldPointer(e);
     const hit = hitTestCanvas(mx, my);
     if (hit.zone === "roll_empty" || hit.zone === "ruler") {
       state.selectedNote = null;
@@ -1636,16 +1725,14 @@
     }
   });
 
-  // Ctrl + Wheel horizontal zoom anchored at mouse position
-  els.canvasWrap.addEventListener(
-    "wheel",
-    (e) => {
-      if (!(e.ctrlKey || e.metaKey) || !state.summary) return;
+  // Ctrl + Wheel horizontal zoom anchored at mouse position (up to 800%), or horizontal scroll on canvas
+  const handleStageWheel = (e) => {
+    if (!state.summary) return;
+    const wrap = els.canvasWrap;
+    if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-
-      const wrap = els.canvasWrap;
-      const wrapRect = wrap.getBoundingClientRect();
-      const mouseOffsetInView = e.clientX - wrapRect.left;
+      const stageRect = els.canvasStage.getBoundingClientRect();
+      const mouseOffsetInView = e.clientX - stageRect.left;
       const oldG = getCanvasGeometry();
       const oldCanvasX = wrap.scrollLeft + mouseOffsetInView;
       const anchorTime = Math.max(
@@ -1654,16 +1741,28 @@
       );
 
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      state.pxPerSec = Math.max(24, Math.min(380, state.pxPerSec * factor));
+      state.pxPerSec = Math.max(24, Math.min(600, state.pxPerSec * factor));
       els.zoomBadge.textContent = `缩放 ${Math.round((state.pxPerSec / 72) * 100)}%`;
 
       drawCanvas();
       const newG = getCanvasGeometry();
       const newCanvasX = newG.padLeft + (anchorTime / newG.totalSec) * newG.plotW;
-      wrap.scrollLeft = Math.max(0, newCanvasX - mouseOffsetInView);
-    },
-    { passive: false }
-  );
+      setScrollLeftProgrammatically(wrap, newCanvasX - mouseOffsetInView);
+      return;
+    }
+
+    // Horizontal trackpad/Shift+wheel scrolling over canvas
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault();
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      wrap.scrollLeft += delta;
+    }
+  };
+
+  els.canvasStage.addEventListener("wheel", handleStageWheel, { passive: false });
+
+  els.rngReverbMix.addEventListener("input", updateReverbMix);
+  els.selReverbType.addEventListener("change", rebuildReverbType);
 
   els.btnResetZoom.addEventListener("click", () => {
     state.pxPerSec = 72;
