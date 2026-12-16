@@ -47,7 +47,7 @@ class HumanizeOptions:
     backbeat_accent: Optional[float] = None
     subdivision_softness: Optional[float] = None
     seed: int = 42
-    texture_mode: str = "auto"  # "auto" | "solo" | "accomp"
+    texture_mode: str = "auto"  # "auto" | "solo" | "accomp" | "balanced"
     expressiveness: float = 1.0  # 0.5 .. 2.0 macro & micro dynamic contrast multiplier
     sections: List[SectionDirective] = field(default_factory=list)
 
@@ -663,7 +663,7 @@ def humanize_notes(
 
     roles, chord_sizes = _classify_voices(notes)
     req_texture = (opts.texture_mode or "auto").lower()
-    if req_texture not in ("auto", "solo", "accomp"):
+    if req_texture not in ("auto", "solo", "accomp", "balanced"):
         req_texture = "auto"
     effective_texture = (
         _detect_texture_mode(notes, roles, chord_sizes)
@@ -684,7 +684,18 @@ def humanize_notes(
         role = roles[i]
         v = float(params.base_velocity)
 
-        if effective_texture == "accomp":
+        if effective_texture == "balanced":
+            # Balanced natural mode: avoid aggressive melody/inner binary cliffs.
+            # Uses smooth continuous register warmth + gentle chord voicing + full phrase/groove shaping.
+            v += max(-4.5, min(6.5, (note.pitch - 64) * 0.16))
+            if chord_sizes[i] >= 2:
+                if role == "melody":
+                    v += 2.8
+                elif role == "bass":
+                    v += 2.2
+                else:
+                    v -= 2.8
+        elif effective_texture == "accomp":
             # Pure accompaniment: keep top chord/arpeggio voices gentle and supportive
             v -= 4.0
             if role == "melody":
@@ -704,17 +715,20 @@ def humanize_notes(
 
         # 2. Chord density compensation (tame thick 4+ note chords)
         if chord_sizes[i] >= 3 and role == "inner":
-            v -= min(10.0, (chord_sizes[i] - 2) * 2.6)
+            v -= min(10.0, (chord_sizes[i] - 2) * (1.8 if effective_texture == "balanced" else 2.6))
 
         # 3. Pop meter groove & subdivision softness
         groove = _groove_offset(note, params)
         if role == "melody" and effective_texture == "solo" and groove < 0:
             groove *= 0.15  # Keep singing melody line smooth across syncopations
+        elif effective_texture == "balanced" and groove < 0:
+            groove *= 0.65
         v += groove * (0.85 + 0.15 * expressiveness)
 
         # 4. Phrase breath arc + melodic micro-details + role-weighted macro section envelope
-        # Inner accompaniment swells much more gently in loud choruses so it never buries the melody.
-        if effective_texture == "accomp":
+        if effective_texture == "balanced":
+            v += phrase_env[i] * 0.90 + section_env[i] * 0.85
+        elif effective_texture == "accomp":
             v += phrase_env[i] * 0.78 + section_env[i] * 0.72
         else:
             if role == "melody":
@@ -723,7 +737,7 @@ def humanize_notes(
                 v += phrase_env[i] * 0.65 + section_env[i] * 0.68
             else:
                 v += phrase_env[i] * 0.50 + section_env[i] * 0.48
-        v += detail_env[i]
+        v += detail_env[i] * (0.5 if effective_texture == "balanced" else 1.0)
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
         if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":
@@ -732,7 +746,7 @@ def humanize_notes(
         raw_velocities[i] = v
 
     # 6. Smooth melody phrase continuity & fast accompaniment runs (human finger inertia)
-    if effective_texture == "solo":
+    if effective_texture in ("solo", "balanced"):
         raw_velocities = _smooth_melody_line(notes, roles, phrase_ids, raw_velocities)
     raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing)
 

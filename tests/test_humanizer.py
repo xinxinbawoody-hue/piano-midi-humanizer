@@ -371,6 +371,103 @@ class TestMidiIoAndEngine(unittest.TestCase):
         # Melody maintains clear headroom above inner accompaniment even in Pop Chorus
         self.assertGreaterEqual(res.stats["melody_avg"] - res.stats["inner_avg"], 12.0)
 
+    def test_balanced_mode_avoids_aggressive_melody_cliff(self) -> None:
+        from humanizer.midi_io import NoteEvent
+
+        notes = []
+        idx = 0
+        tpb = 480
+        sec_per_beat = 0.5
+        for bar in range(4):
+            for step in range(16):
+                beat = bar * 4.0 + step * 0.25
+                tick = int(round(beat * tpb))
+                sec = beat * sec_per_beat
+                beat_in_bar = step * 0.25
+                # Bass on beats 0 and 2
+                if step in (0, 8):
+                    notes.append(
+                        NoteEvent(
+                            index=idx,
+                            track=0,
+                            msg_index=idx,
+                            channel=0,
+                            pitch=48,
+                            velocity=80,
+                            start_tick=tick,
+                            end_tick=tick + 480,
+                            start_sec=sec,
+                            end_sec=sec + 0.5,
+                            start_beat=beat,
+                            duration_beats=1.0,
+                            bar_index=bar,
+                            beat_in_bar=beat_in_bar,
+                            beats_per_bar=4.0,
+                        )
+                    )
+                    idx += 1
+                # Constant inner 16th-note pulse
+                inner_pitch = 60 if step % 2 == 0 else 64
+                notes.append(
+                    NoteEvent(
+                        index=idx,
+                        track=0,
+                        msg_index=idx,
+                        channel=0,
+                        pitch=inner_pitch,
+                        velocity=80,
+                        start_tick=tick,
+                        end_tick=tick + 110,
+                        start_sec=sec,
+                        end_sec=sec + 0.11,
+                        start_beat=beat,
+                        duration_beats=0.23,
+                        bar_index=bar,
+                        beat_in_bar=beat_in_bar,
+                        beats_per_bar=4.0,
+                    )
+                )
+                idx += 1
+                # Sparse top melody notes on quarter beats
+                if step % 4 == 0:
+                    notes.append(
+                        NoteEvent(
+                            index=idx,
+                            track=0,
+                            msg_index=idx,
+                            channel=0,
+                            pitch=76 if (step // 4) % 2 == 0 else 79,
+                            velocity=80,
+                            start_tick=tick,
+                            end_tick=tick + 420,
+                            start_sec=sec,
+                            end_sec=sec + 0.44,
+                            start_beat=beat,
+                            duration_beats=0.88,
+                            bar_index=bar,
+                            beat_in_bar=beat_in_bar,
+                            beats_per_bar=4.0,
+                        )
+                    )
+                    idx += 1
+
+        solo_res = humanize_notes(
+            notes,
+            HumanizeOptions(preset_id="pop_ballad", texture_mode="solo", seed=42),
+        )
+        balanced_res = humanize_notes(
+            notes,
+            HumanizeOptions(preset_id="pop_ballad", texture_mode="balanced", seed=42),
+        )
+
+        self.assertEqual(balanced_res.stats["effective_texture"], "balanced")
+        self.assertEqual(balanced_res.stats["texture_mode"], "balanced")
+        self.assertGreater(float(balanced_res.stats["humanized_std"]), 4.0)
+
+        solo_gap = float(solo_res.stats["melody_avg"]) - float(solo_res.stats["inner_avg"])
+        balanced_gap = float(balanced_res.stats["melody_avg"]) - float(balanced_res.stats["inner_avg"])
+        self.assertLess(balanced_gap, solo_gap - 8.0)
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)

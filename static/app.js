@@ -315,14 +315,19 @@
     if (data.stats) {
       const eff = data.stats.effective_texture || "solo";
       const req = data.stats.texture_mode || "auto";
-      if (eff === "accomp") {
+      if (eff === "balanced") {
+        els.textureBadge.textContent = "均衡自然模式";
+        els.textureBadge.style.color = "var(--green)";
+        els.textureStatusText.textContent =
+          "当前按「均衡自然」处理：已关闭主旋律与伴奏间的硬性落差，所有声部按平滑音高分布、乐句起伏与手指惯性统一自然演奏。";
+      } else if (eff === "accomp") {
         els.textureBadge.textContent = req === "auto" ? "自动识别：纯伴奏" : "纯伴奏模式";
-        els.textureBadge.style.color = "#93c5fd";
+        els.textureBadge.style.color = "var(--blue)";
         els.textureStatusText.textContent =
           "当前按「纯伴奏织体」处理：已关闭激进的主旋律单音突出，和弦顶音仅保留柔和明亮度，为人声/主奏留出空间。";
       } else {
         els.textureBadge.textContent = req === "auto" ? "自动识别：钢琴独奏" : "钢琴独奏模式";
-        els.textureBadge.style.color = "#f5b041";
+        els.textureBadge.style.color = "var(--accent)";
         els.textureStatusText.textContent =
           "当前按「钢琴独奏」处理：已自动识别高音主旋律线并适度突出歌唱感，低音稳重、内声部柔化。";
       }

@@ -89,8 +89,8 @@ def main() -> None:
     parser.add_argument(
         "--texture",
         default="auto",
-        choices=["auto", "solo", "accomp"],
-        help="演奏编制模式 (auto 自动识别 / solo 独奏突出主旋律 / accomp 纯伴奏)",
+        choices=["auto", "solo", "accomp", "balanced"],
+        help="演奏编制模式 (auto 自动识别 / solo 独奏突出主旋律 / accomp 纯伴奏 / balanced 均衡不强分主旋律)",
     )
     parser.add_argument("--use-ai", action="store_true", help="启用 AI 乐句分段导演（需提供 API Key）")
     parser.add_argument("--ai-url", default="https://api.deepseek.com/v1", help="OpenAI 兼容接口 Base URL")
