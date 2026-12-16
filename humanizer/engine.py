@@ -217,22 +217,26 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
             win_p = mel_pitches[win]
             win_d = mel_durs[win]
             sustained_mask = win_d >= 0.65
-            skyline = (
-                float(np.percentile(win_p[sustained_mask], 75))
-                if np.any(sustained_mask)
-                else float(np.percentile(win_p, 80))
-            )
+            # Only use sustained melody notes as skyline ceiling so brief staccato/bell notes
+            # don't tear apart a continuous melodic motif right below them.
+            if not np.any(sustained_mask):
+                continue
+            skyline = float(np.percentile(win_p[sustained_mask], 75))
 
             same_band_count = int(np.sum((np.abs(beats - b) <= 1.5) & (np.abs(pitches - p) <= 2)))
-            near_higher = np.any((beats <= b + 2.2) & (ends >= b - 2.2) & (pitches >= p + 5))
+            sustained_higher = np.any(
+                (beats <= b + 1.5)
+                & (ends >= b - 1.5)
+                & (pitches >= p + 5)
+                & (np.array([n.duration_beats for n in notes]) >= 0.65)
+            )
 
-            # Suppress pulsing/ostinato dots sitting well below the singing skyline
-            if dur <= 0.60 and same_band_count >= 3 and near_higher and p <= skyline - 4.0:
+            # Suppress pulsing/ostinato dots sitting well below a sustained singing skyline
+            if dur <= 0.60 and same_band_count >= 3 and sustained_higher and p <= skyline - 4.0:
                 roles[idx] = "inner"
                 continue
 
-            # Only suppress non-ostinato lower candidates if deep in accompaniment register (>= 9 semitones below)
-            # and not bridging smoothly into the next melody note
+            # Suppress isolated lower accompaniment note deep below sustained skyline
             if p <= skyline - 9.0 and dur <= 0.65:
                 next_mel_p = pitches[mel_indices[pos + 1]] if pos + 1 < len(mel_indices) else p
                 if abs(next_mel_p - p) > 5:
@@ -332,7 +336,7 @@ def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[i
 def _phrase_envelope(
     notes: Sequence[NoteEvent], phrase_ids: Sequence[int], phrase_depth: float
 ) -> np.ndarray:
-    """Compute expressive arch / contour shaping within each phrase."""
+    """Compute look-ahead phrase shaping: forward crescendos when building, arches when stable."""
     n_count = len(notes)
     env = np.zeros(n_count, dtype=np.float64)
     if n_count == 0 or phrase_depth <= 0:
@@ -342,41 +346,73 @@ def _phrase_envelope(
     for idx, pid in enumerate(phrase_ids):
         phrase_groups.setdefault(pid, []).append(idx)
 
-    for indices in phrase_groups.values():
+    ordered_pids = sorted(phrase_groups.keys())
+    phrase_energy: Dict[int, float] = {}
+    for pid in ordered_pids:
+        idxs = phrase_groups[pid]
+        span_b = max(1.0, notes[idxs[-1]].start_beat - notes[idxs[0]].start_beat)
+        density = len(idxs) / span_b
+        mean_pitch = sum(notes[i].pitch for i in idxs) / len(idxs)
+        phrase_energy[pid] = density * 1.4 + (mean_pitch - 60.0) * 0.12
+
+    avg_e = sum(phrase_energy.values()) / max(1, len(phrase_energy))
+
+    for p_pos, pid in enumerate(ordered_pids):
+        indices = phrase_groups[pid]
         start_b = notes[indices[0]].start_beat
         end_b = max(notes[i].start_beat for i in indices)
         span = max(0.5, end_b - start_b)
+
+        cur_e = phrase_energy[pid]
+        next_e = phrase_energy[ordered_pids[p_pos + 1]] if p_pos + 1 < len(ordered_pids) else cur_e - 0.5
+        is_last = p_pos == len(ordered_pids) - 1
+
+        # Determine phrase direction: push forward vs sustain climax vs taper vs gentle arch
+        if not is_last and next_e >= cur_e + 0.35:
+            shape = "push"
+        elif cur_e >= avg_e + 0.55 and not is_last:
+            shape = "climax"
+        elif is_last or next_e <= cur_e - 0.55:
+            shape = "taper"
+        else:
+            shape = "gentle_arch"
 
         pitches = np.array([notes[i].pitch for i in indices], dtype=np.float64)
         p_min = float(np.min(pitches))
         p_max = float(np.max(pitches))
         p_span = max(1.0, p_max - p_min)
 
-        # Peak position tends toward the highest pitch or ~62% of phrase
         peak_idx = int(np.argmax(pitches))
         peak_t = (notes[indices[peak_idx]].start_beat - start_b) / span
         peak_t = 0.45 + 0.30 * min(1.0, max(0.0, peak_t))
 
         for idx in indices:
             t = (notes[idx].start_beat - start_b) / span
-            # Asymmetric musical swell: build expressively into climax, taper warmly at cadence
-            if t <= peak_t:
-                progress = t / max(0.05, peak_t)
-                phase = 0.5 * math.pi * (progress ** 1.15)
+            if shape == "push":
+                # Continuous forward crescendo right into the next phrase (never drops at end!)
+                arch_delta = (-0.28 + 0.90 * (t ** 0.95)) * phrase_depth
+            elif shape == "climax":
+                # Sustained high plateau with slight mid-phrase lift
+                arch_delta = (0.15 + 0.45 * math.sin(math.pi * t)) * phrase_depth
+            elif shape == "taper":
+                # Gentle release toward cadence/rest
+                if t <= 0.4:
+                    arch_delta = (0.15 + 0.35 * (t / 0.4)) * phrase_depth
+                else:
+                    arch_delta = (0.50 - 0.95 * ((t - 0.4) / 0.6)) * phrase_depth
             else:
-                release = (t - peak_t) / max(0.05, 1.0 - peak_t)
-                phase = 0.5 * math.pi * (1.0 + release ** 0.9)
-            arch = math.sin(phase)  # 0 -> 1 -> 0
-            # Wide asymmetrical dynamic swing (-0.52 at start/end up to +0.62 at peak)
-            arch_delta = (arch - 0.45) * (phrase_depth * 1.18)
+                # Warm lyrical arch that stays lifted and doesn't collapse to zero
+                if t <= peak_t:
+                    progress = t / max(0.05, peak_t)
+                    arch = 0.32 + 0.68 * math.sin(0.5 * math.pi * (progress ** 1.1))
+                else:
+                    release = (t - peak_t) / max(0.05, 1.0 - peak_t)
+                    arch = 0.32 + 0.68 * math.cos(0.5 * math.pi * (release ** 0.95))
+                arch_delta = (arch - 0.50) * phrase_depth
 
-            # Secondary 2-bar micro-wave so long phrases keep breathing detail
-            sub_wave = math.sin(2.0 * math.pi * t) * (phrase_depth * 0.14) if span >= 6.0 else 0.0
-
-            # Pitch height expression within phrase
             pitch_norm = (notes[idx].pitch - p_min) / p_span
-            contour_delta = (pitch_norm - 0.48) * (phrase_depth * 0.36)
-            env[idx] = arch_delta + sub_wave + contour_delta
+            contour_delta = (pitch_norm - 0.48) * (phrase_depth * 0.30)
+            env[idx] = arch_delta + contour_delta
 
     return env
 
@@ -478,9 +514,9 @@ def _section_envelope(
         elif curve == "decrescendo":
             curve_delta = (0.48 - t) * 18.0 * intensity
         elif curve == "climax":
-            curve_delta = (math.sin(math.pi * min(1.0, t * 1.08)) * 0.75 + 0.25) * 11.5 * intensity
+            curve_delta = (0.55 + 0.45 * math.sin(math.pi * t)) * 9.5 * intensity
         elif curve == "arch":
-            curve_delta = (math.sin(math.pi * t) - 0.38) * 12.0 * intensity
+            curve_delta = (math.sin(math.pi * t) - 0.22) * 9.0 * intensity
         elif curve == "steady":
             curve_delta = 0.0
 

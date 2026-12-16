@@ -120,35 +120,47 @@ def analyze_sections_locally(parsed: ParsedMidi) -> AiAnalysisResult:
     for start in range(0, total_bars, block_size):
         end = min(total_bars - 1, start + block_size - 1)
         block_e = float(np.mean(energy[start : end + 1]))
+        next_e = (
+            float(np.mean(energy[end + 1 : min(total_bars, end + 1 + block_size)]))
+            if end + 1 < total_bars
+            else block_e - 0.15
+        )
         rel = block_e - mean_e
 
         is_intro = start == 0 and total_bars >= 6 and rel < 0.05
         is_outro = end == total_bars - 1 and total_bars >= 6 and block_e <= mean_e + 0.08
+        is_building = end + 1 < total_bars and (next_e - block_e) >= 0.08
+        is_dropping = end + 1 < total_bars and (block_e - next_e) >= 0.14
 
         if is_intro:
             label = "前奏 / 轻柔导入"
             offset = -8.0
             curve = "crescendo"
-            note_txt = "柔和进入，为后面主旋律铺垫空间"
+            note_txt = "柔和进入，逐步为后续主旋律蓄力推进"
         elif is_outro:
             label = "尾奏 / 渐弱收束"
             offset = -9.0
             curve = "decrescendo"
             note_txt = "情绪逐步沉静，尾音留白"
-        elif rel >= 0.14:
+        elif is_building and rel < 0.14:
+            label = "导歌 / 渐强推进"
+            offset = max(-5.0, rel * 14.0)
+            curve = "crescendo"
+            note_txt = "顺滑积蓄能量，一路推向下一段高潮"
+        elif rel >= 0.12:
             label = "副歌 / 情绪高潮"
             offset = min(14.0, 5.0 + rel * 24.0)
-            curve = "climax"
-            note_txt = "密度与音域走高，推满副歌张力"
+            curve = "decrescendo" if is_dropping else "climax"
+            note_txt = "密度与音域走高，饱满支撑副歌张力"
         elif rel <= -0.10:
             label = "主歌 / 叙事留白"
-            offset = max(-11.0, -3.0 + rel * 20.0)
-            curve = "arch"
+            offset = max(-10.0, -3.0 + rel * 18.0)
+            curve = "crescendo" if is_building else "arch"
             note_txt = "保持克制与呼吸感，突出人声/旋律空间"
         else:
             label = "过渡 / 递进发展"
-            offset = rel * 16.0
-            curve = "crescendo" if (end + 1 < total_bars and float(np.mean(energy[end + 1 : min(total_bars, end + 1 + block_size)])) > block_e + 0.08) else "arch"
+            offset = rel * 14.0
+            curve = "crescendo" if is_building else ("decrescendo" if is_dropping else "arch")
             note_txt = "平稳衔接前后乐段情绪"
 
         sections.append(

@@ -238,6 +238,94 @@ class TestMidiIoAndEngine(unittest.TestCase):
         self.assertEqual(len(eighth_g4), 3)
         self.assertTrue(all(d.role == "melody" for d in eighth_g4))
 
+    def test_short_bell_notes_do_not_split_continuous_melody(self) -> None:
+        # Pattern matching user screenshot: short E5 bell accents + continuous G4/F#4 melodic motif
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(82), time=0))
+
+        events = []
+
+        def add(pitch: int, sb: float, dur: float) -> None:
+            events.append((int(sb * tpb), mido.Message("note_on", note=pitch, velocity=85, time=0)))
+            events.append((int((sb + dur) * tpb), mido.Message("note_off", note=pitch, velocity=0, time=0)))
+
+        for bar in range(4):
+            b0 = bar * 4.0
+            add(48, b0 + 0.0, 2.0)  # Bass C3
+            add(55, b0 + 2.0, 2.0)  # Bass G3
+            for step in range(8):
+                sb = b0 + step * 0.5
+                if step % 3 == 1:
+                    add(76, sb, 0.25)  # brief E5 bell accent
+                else:
+                    add(67 if step % 2 == 0 else 66, sb, 0.42)  # continuous G4 / F#4 motif
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+        res = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_ballad"))
+
+        motif_roles = [d.role for n, d in zip(parsed.notes, res.details) if n.pitch in (66, 67, 76)]
+        self.assertGreater(len(motif_roles), 20)
+        self.assertTrue(all(r == "melody" for r in motif_roles))
+
+    def test_prechorus_phrase_pushes_forward_instead_of_dropping(self) -> None:
+        # Phrase 0 (gentle verse/pre-chorus) -> rest -> Phrase 1 (dense high chorus)
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(82), time=0))
+
+        events = []
+
+        def add(pitch: int, sb: float, dur: float) -> None:
+            events.append((int(sb * tpb), mido.Message("note_on", note=pitch, velocity=85, time=0)))
+            events.append((int((sb + dur) * tpb), mido.Message("note_off", note=pitch, velocity=0, time=0)))
+
+        # Phrase 0: bars 0-3 (gentle ascending buildup, ends at beat 14.0 -> 2-beat breath rest)
+        for step in range(14):
+            add(64 + (step // 4), step * 1.0, 0.9)
+            add(48, step * 1.0, 0.9)
+
+        # Phrase 1: bars 4-7 (dense high chorus)
+        for bar in range(4, 8):
+            b0 = bar * 4.0
+            for step in range(8):
+                add(79, b0 + step * 0.5, 0.45)
+                add(67, b0 + step * 0.5, 0.45)
+                add(55, b0 + step * 0.5, 0.45)
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+        sections = analyze_sections_locally(parsed).sections
+        res = humanize_notes(
+            parsed.notes, HumanizeOptions(preset_id="pop_ballad", expressiveness=1.3, sections=sections)
+        )
+
+        p0_mel = [d.new_velocity for n, d in zip(parsed.notes, res.details) if d.phrase_id == 0 and d.role == "melody"]
+        self.assertGreater(len(p0_mel), 6)
+        # End of pre-chorus phrase pushes higher than its start instead of collapsing weak
+        self.assertGreater(sum(p0_mel[-3:]) / 3.0, sum(p0_mel[:3]) / 3.0)
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)
