@@ -640,7 +640,10 @@ body.theme-dark .status-banner.info {
 .dot-inner { background: #3b82f6; }
 .dot-bass { background: #22c55e; }
 .dot-pedal { background: #a855f7; }
-.dot-orig { background: #94a3b8; }
+.dot-orig {
+  background: rgba(226, 232, 240, 0.16);
+  border: 2px solid #cbd5e1;
+}
 
 .seek-row {
   display: flex;
@@ -722,6 +725,39 @@ body.theme-dark .status-banner.info {
   flex-wrap: wrap;
 }
 
+.vel-layer-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.vel-layer-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.vel-layer-btn:hover {
+  color: var(--text);
+}
+
+.vel-layer-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
 .zoom-group {
   display: inline-flex;
   align-items: center;
@@ -794,20 +830,50 @@ body.theme-dark .status-banner.info {
   align-items: center;
   justify-content: center;
   text-align: center;
-  border: 1.5px dashed var(--border-strong);
-  border-radius: 10px;
+  padding: 24px;
+  border: 2px dashed var(--border-strong);
+  border-radius: 12px;
   background: var(--surface-2);
   color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.canvas-empty:hover,
+.canvas-empty.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.canvas-empty.drag-over {
+  transform: scale(0.995);
 }
 
 .empty-art {
-  font-size: 36px;
-  margin-bottom: 8px;
+  font-size: 44px;
+  margin-bottom: 10px;
+}
+
+.empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  margin: 0;
 }
 
 .empty-sub {
   font-size: 12.5px;
-  margin-top: 4px;
+  margin-top: 6px;
+  max-width: 460px;
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
 }
 
 .canvas-stage {

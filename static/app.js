@@ -19,6 +19,7 @@
     editSyncTimer: null,
     hoveredNote: null,
     selectedNote: null,
+    velocityView: "compare", // "compare" | "humanized" | "original"
     undoStack: [],
     drag: null,
     suppressNextClick: false,
@@ -87,6 +88,9 @@
     canvasWrap: document.getElementById("canvasWrap"),
     canvasSpacer: document.getElementById("canvasSpacer"),
     canvasEmpty: document.getElementById("canvasEmpty"),
+    btnEmptyUpload: document.getElementById("btnEmptyUpload"),
+    btnEmptyLoadSample: document.getElementById("btnEmptyLoadSample"),
+    velLayerBtns: document.querySelectorAll(".vel-layer-btn"),
     selReverbType: document.getElementById("selReverbType"),
     rngReverbMix: document.getElementById("rngReverbMix"),
     valReverbMix: document.getElementById("valReverbMix"),
@@ -645,7 +649,8 @@
 
       const isHovered = state.hoveredNote === n;
       const isSelected = state.selectedNote === n;
-      const alpha = 0.35 + (n.new_velocity / 127) * 0.65;
+      const velForNote = state.velocityView === "original" ? n.original_velocity : n.new_velocity;
+      const alpha = 0.35 + (velForNote / 127) * 0.65;
 
       ctx.fillStyle = roleColor(n.role, Math.min(1, alpha));
       ctx.fillRect(sx, y, w, noteH);
@@ -665,22 +670,81 @@
     });
 
     // Fan simultaneous chord velocity stems slightly horizontally (viewport culled)
+    const velView = state.velocityView || "compare";
     const stemLayouts = computeStemLayouts(g);
     const drawStem = (item) => {
       const n = item.note;
       const sx = item.stemX - scrollX;
-      if (sx < g.padLeft - 10 || sx > viewW + 10) return;
+      if (sx < g.padLeft - 12 || sx > viewW + 12) return;
 
       const isHovered = state.hoveredNote === n;
       const isSelected = state.selectedNote === n;
 
       const origH = (n.original_velocity / 127) * g.velHeight;
       const origY = g.velTop + g.velHeight - origH;
-      ctx.fillStyle = "rgba(148, 163, 184, 0.24)";
-      ctx.fillRect(sx - 1.5, origY, 2.5, origH);
-
       const newH = (n.new_velocity / 127) * g.velHeight;
       const newY = g.velTop + g.velHeight - newH;
+
+      if (velView === "original") {
+        ctx.fillStyle = isSelected || isHovered ? "rgba(248, 250, 252, 0.96)" : "rgba(203, 213, 225, 0.78)";
+        ctx.fillRect(sx - 1.4, origY, 2.8, origH);
+        ctx.beginPath();
+        ctx.arc(sx, origY, isSelected ? 4.3 : isHovered ? 3.8 : 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = isSelected || isHovered ? "#ffffff" : "#e2e8f0";
+        ctx.fill();
+        if (isSelected) {
+          ctx.strokeStyle = "#38bdf8";
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.lineWidth = 1;
+        }
+        return;
+      }
+
+      if (velView === "compare") {
+        const ox = sx - 1.6;
+        const nx = sx + 1.6;
+
+        // Subtle delta bridge between original and humanized level
+        if (Math.abs(n.new_velocity - n.original_velocity) >= 3) {
+          const topY = Math.min(origY, newY);
+          const diffH = Math.abs(origY - newY);
+          ctx.fillStyle =
+            n.new_velocity > n.original_velocity
+              ? "rgba(245, 158, 11, 0.24)"
+              : "rgba(56, 189, 248, 0.24)";
+          ctx.fillRect(ox, topY, 3.2, diffH);
+        }
+
+        // Original stem (left offset, crisp slate-cyan + hollow ring)
+        ctx.fillStyle =
+          isSelected || isHovered ? "rgba(241, 245, 249, 0.94)" : "rgba(203, 213, 225, 0.66)";
+        ctx.fillRect(ox - 0.9, origY, 1.8, origH);
+        ctx.beginPath();
+        ctx.arc(ox, origY, isSelected ? 3.4 : isHovered ? 3.0 : 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = "#0b0e14";
+        ctx.fill();
+        ctx.strokeStyle = isSelected || isHovered ? "#ffffff" : "rgba(226, 232, 240, 0.9)";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+
+        // Humanized stem (right offset, solid role color + dot)
+        ctx.fillStyle = roleColor(n.role, isSelected || isHovered ? 1 : 0.92);
+        ctx.fillRect(nx - 1.2, newY, 2.4, newH);
+        ctx.beginPath();
+        ctx.arc(nx, newY, isSelected ? 4.2 : isHovered ? 3.7 : 2.7, 0, Math.PI * 2);
+        ctx.fill();
+        if (isSelected) {
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.lineWidth = 1;
+        }
+        return;
+      }
+
+      // "humanized" only view
       ctx.fillStyle = roleColor(n.role, isSelected || isHovered ? 1 : 0.88);
       ctx.fillRect(sx - 1.5, newY, 3, newH);
       ctx.beginPath();
@@ -739,6 +803,13 @@
       ctx.fillStyle = "#64748b";
       ctx.fillText(String(v), 8, y + 3);
     });
+    if (velView === "original") {
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText("原版", 8, g.velTop + 10);
+    } else if (velView === "humanized") {
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillText("现版", 8, g.velTop + 10);
+    }
   }
 
   function computeStemLayouts(g) {
@@ -981,7 +1052,18 @@
     finalizeManualEdits();
   }
 
+  function setVelocityView(mode) {
+    state.velocityView = mode;
+    els.velLayerBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.velView === mode);
+    });
+    if (state.notes.length) drawCanvas();
+  }
+
   function applyVelocitySingleOrBrush(mx, my, dragState) {
+    if (state.velocityView === "original") {
+      setVelocityView("compare");
+    }
     const g = dragState.g;
     const rawVel = Math.round(((g.velTop + g.velHeight - my) / g.velHeight) * 127);
     const vel = Math.max(1, Math.min(127, rawVel));
@@ -1676,6 +1758,53 @@
     els.dropZone.classList.remove("drag-over");
     const file = e.dataTransfer.files[0];
     if (file) handleFile(file);
+  });
+
+  if (els.canvasEmpty) {
+    els.canvasEmpty.addEventListener("click", (e) => {
+      if (e.target.closest("#btnEmptyLoadSample")) return;
+      els.fileInput.click();
+    });
+    els.canvasEmpty.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        els.fileInput.click();
+      }
+    });
+    els.canvasEmpty.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      els.canvasEmpty.classList.add("drag-over");
+    });
+    els.canvasEmpty.addEventListener("dragleave", () => {
+      els.canvasEmpty.classList.remove("drag-over");
+    });
+    els.canvasEmpty.addEventListener("drop", (e) => {
+      e.preventDefault();
+      els.canvasEmpty.classList.remove("drag-over");
+      const file = e.dataTransfer.files[0];
+      if (file) handleFile(file);
+    });
+  }
+
+  if (els.btnEmptyUpload) {
+    els.btnEmptyUpload.addEventListener("click", (e) => {
+      e.stopPropagation();
+      els.fileInput.click();
+    });
+  }
+
+  if (els.btnEmptyLoadSample) {
+    els.btnEmptyLoadSample.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadSample();
+    });
+  }
+
+  els.velLayerBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.velView || "compare";
+      setVelocityView(mode);
+    });
   });
 
   [

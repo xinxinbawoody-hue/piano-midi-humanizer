@@ -256,7 +256,7 @@
               <span class="legend-item"><i class="dot dot-inner"></i>伴奏/和弦</span>
               <span class="legend-item"><i class="dot dot-bass"></i>低音根音</span>
               <span class="legend-item"><i class="dot dot-pedal"></i>延音踏板</span>
-              <span class="legend-item"><i class="dot dot-orig"></i>原版力度</span>
+              <span class="legend-item"><i class="dot dot-orig"></i>○ 原版力度</span>
             </div>
           </div>
 
@@ -284,6 +284,11 @@
           <div class="canvas-header">
             <span class="card-title" style="margin: 0;">钢琴卷帘窗 & 逐音符力度对比</span>
             <div class="canvas-tools">
+              <div class="vel-layer-switch" role="group" aria-label="力度图层切换">
+                <button type="button" class="vel-layer-btn active" data-vel-view="compare" title="同屏并排对比原版与调整后力度">对比 (原 vs 现)</button>
+                <button type="button" class="vel-layer-btn" data-vel-view="humanized" title="只看当前拟人化力度">仅看现在</button>
+                <button type="button" class="vel-layer-btn" data-vel-view="original" title="单独查看未调整的原版力度">仅看原版</button>
+              </div>
               <label class="auto-apply-toggle" title="播放时画布自动跟随红线光标移动">
                 <input type="checkbox" id="chkFollowPlayhead" checked />
                 <span>跟随光标</span>
@@ -331,10 +336,14 @@
             <button id="btnUndoEdit" class="btn btn-ghost btn-xs" type="button" disabled>↶ 撤销 (Ctrl+Z)</button>
           </div>
 
-          <div id="canvasEmpty" class="canvas-empty">
-            <div class="empty-art">🎵</div>
-            <p>还没有载入 MIDI 文件</p>
-            <p class="empty-sub">点击右上角 <strong>「载入示例曲目」</strong> 立即体验，或从左侧拖入你的流行钢琴 <code>.mid</code> 文件</p>
+          <div id="canvasEmpty" class="canvas-empty" role="button" tabindex="0" aria-label="上传 MIDI 文件到钢琴卷帘窗">
+            <div class="empty-art">🎹</div>
+            <p class="empty-title">拖拽 <code>.mid / .midi</code> 钢琴文件到此处，或点击直接上传</p>
+            <p class="empty-sub">支持独奏与纯伴奏 · 本地无损解析，自动呈现逐音符力度对比与延音踏板</p>
+            <div class="empty-actions">
+              <button id="btnEmptyUpload" class="btn btn-primary" type="button">📂 选择本地 MIDI 文件</button>
+              <button id="btnEmptyLoadSample" class="btn btn-secondary" type="button">✨ 载入示例曲目试试</button>
+            </div>
           </div>
 
           <div id="canvasStage" class="canvas-stage hidden">
