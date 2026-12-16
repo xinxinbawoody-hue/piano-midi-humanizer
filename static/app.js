@@ -55,6 +55,8 @@
     metaFilename: document.getElementById("metaFilename"),
     metaPills: document.getElementById("metaPills"),
     presetList: document.getElementById("presetList"),
+    presetActiveDesc: document.getElementById("presetActiveDesc"),
+    btnThemeToggle: document.getElementById("btnThemeToggle"),
     selTextureMode: document.getElementById("selTextureMode"),
     textureBadge: document.getElementById("textureBadge"),
     textureStatusText: document.getElementById("textureStatusText"),
@@ -90,6 +92,9 @@
     valReverbMix: document.getElementById("valReverbMix"),
     chkFollowPlayhead: document.getElementById("chkFollowPlayhead"),
     zoomBadge: document.getElementById("zoomBadge"),
+    btnZoomOut: document.getElementById("btnZoomOut"),
+    btnZoomIn: document.getElementById("btnZoomIn"),
+    btnZoomFit: document.getElementById("btnZoomFit"),
     btnResetZoom: document.getElementById("btnResetZoom"),
     hoverInfo: document.getElementById("hoverInfo"),
     noteInspector: document.getElementById("noteInspector"),
@@ -216,11 +221,8 @@
       btn.type = "button";
       btn.className = `preset-item ${p.id === state.selectedPreset ? "active" : ""}`;
       btn.innerHTML = `
-        <div class="preset-head">
-          <span class="preset-name">${p.name}</span>
-          <span class="preset-sub">${p.subtitle}</span>
-        </div>
-        <div class="preset-desc">${p.description}</div>
+        <span class="preset-name">${p.name}</span>
+        <span class="preset-sub">${p.subtitle}</span>
       `;
       btn.addEventListener("click", () => {
         state.selectedPreset = p.id;
@@ -232,6 +234,10 @@
       });
       els.presetList.appendChild(btn);
     });
+    const activePreset = state.presets.find((p) => p.id === state.selectedPreset);
+    if (els.presetActiveDesc && activePreset) {
+      els.presetActiveDesc.textContent = activePreset.description;
+    }
   }
 
   function gatherOptions(sections = null) {
@@ -1732,7 +1738,39 @@
     }
   });
 
-  // Ctrl + Wheel horizontal zoom anchored at mouse position (up to 800%), or horizontal scroll on canvas
+  function getMinPxPerSec() {
+    const viewW = Math.max(320, els.canvasStage?.clientWidth || 860);
+    const totalSec = Math.max(4, state.summary ? state.summary.duration_sec : 12);
+    return Math.max(2, Math.min(18, (viewW - 72) / totalSec));
+  }
+
+  function applyHorizontalZoom(nextPxPerSec, anchorTime = null, mouseOffsetInView = null) {
+    if (!state.summary) return;
+    const wrap = els.canvasWrap;
+    const minPx = getMinPxPerSec();
+    const clamped = Math.max(minPx, Math.min(600, nextPxPerSec));
+    const oldG = getCanvasGeometry();
+
+    let focusTime = anchorTime;
+    let offsetInView = mouseOffsetInView;
+    if (focusTime === null) {
+      offsetInView = oldG.viewW * 0.4;
+      focusTime = Math.max(
+        0,
+        Math.min(oldG.totalSec, ((wrap.scrollLeft + offsetInView - oldG.padLeft) / Math.max(1, oldG.plotW)) * oldG.totalSec)
+      );
+    }
+
+    state.pxPerSec = clamped;
+    els.zoomBadge.textContent = `${Math.round((state.pxPerSec / 72) * 100)}%`;
+    drawCanvas();
+
+    const newG = getCanvasGeometry();
+    const newCanvasX = newG.padLeft + (focusTime / newG.totalSec) * newG.plotW;
+    setScrollLeftProgrammatically(wrap, newCanvasX - (offsetInView ?? newG.viewW * 0.4));
+  }
+
+  // Ctrl + Wheel horizontal zoom anchored at mouse position (supports zoom-out to full song & zoom-in up to 800%)
   const handleStageWheel = (e) => {
     if (!state.summary) return;
     const wrap = els.canvasWrap;
@@ -1747,14 +1785,8 @@
         Math.min(oldG.totalSec, ((oldCanvasX - oldG.padLeft) / Math.max(1, oldG.plotW)) * oldG.totalSec)
       );
 
-      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      state.pxPerSec = Math.max(24, Math.min(600, state.pxPerSec * factor));
-      els.zoomBadge.textContent = `缩放 ${Math.round((state.pxPerSec / 72) * 100)}%`;
-
-      drawCanvas();
-      const newG = getCanvasGeometry();
-      const newCanvasX = newG.padLeft + (anchorTime / newG.totalSec) * newG.plotW;
-      setScrollLeftProgrammatically(wrap, newCanvasX - mouseOffsetInView);
+      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      applyHorizontalZoom(state.pxPerSec * factor, anchorTime, mouseOffsetInView);
       return;
     }
 
@@ -1771,12 +1803,60 @@
   els.rngReverbMix.addEventListener("input", updateReverbMix);
   els.selReverbType.addEventListener("change", rebuildReverbType);
 
+  els.btnZoomOut.addEventListener("click", () => applyHorizontalZoom(state.pxPerSec / 1.35));
+  els.btnZoomIn.addEventListener("click", () => applyHorizontalZoom(state.pxPerSec * 1.35));
+  els.btnZoomFit.addEventListener("click", () => {
+    if (!state.summary) return;
+    const viewW = Math.max(320, els.canvasStage.clientWidth || 860);
+    const totalSec = Math.max(4, state.summary.duration_sec);
+    const fitPx = Math.max(2, (viewW - 72) / totalSec);
+    state.pxPerSec = fitPx;
+    els.zoomBadge.textContent = `${Math.round((fitPx / 72) * 100)}%`;
+    setScrollLeftProgrammatically(els.canvasWrap, 0);
+    drawCanvas();
+  });
+
   els.btnResetZoom.addEventListener("click", () => {
     state.pxPerSec = 72;
-    els.zoomBadge.textContent = "缩放 100%";
+    els.zoomBadge.textContent = "100%";
     drawCanvas();
     scrollToPlayheadIfNeeded(state.playCursorSec, true);
   });
+
+  // Sidebar Tabs
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".tab-pane").forEach((p) => {
+        p.classList.toggle("active", p.dataset.tabPane === target);
+      });
+    });
+  });
+
+  // Light / Dark Theme Toggle
+  function applyTheme(mode) {
+    const isDark = mode === "dark";
+    document.body.classList.toggle("theme-dark", isDark);
+    document.body.classList.toggle("theme-light", !isDark);
+    if (els.btnThemeToggle) {
+      els.btnThemeToggle.textContent = isDark ? "☀️ 浅色模式" : "🌙 深色模式";
+    }
+    try {
+      localStorage.setItem("piano_humanizer_theme", isDark ? "dark" : "light");
+    } catch (_) {}
+  }
+
+  if (els.btnThemeToggle) {
+    els.btnThemeToggle.addEventListener("click", () => {
+      const next = document.body.classList.contains("theme-dark") ? "light" : "dark";
+      applyTheme(next);
+    });
+  }
+  try {
+    const savedTheme = localStorage.getItem("piano_humanizer_theme");
+    if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
+  } catch (_) {}
 
   // Spacebar Play/Pause, Delete note, Ctrl+Z Undo
   window.addEventListener("keydown", (e) => {

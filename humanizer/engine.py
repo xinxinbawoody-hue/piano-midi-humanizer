@@ -159,8 +159,47 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
         else:
             roles[i] = "inner"
 
-    # Skyline continuity filter: suppress middle-register ostinato/pulsing accompaniment
-    # notes that sit well below the surrounding singing melody line.
+    # 1. Suppress rapid ornamental arpeggio runs shooting briefly far above the melody line
+    mel_indices = [i for i, r in enumerate(roles) if r == "melody"]
+    if len(mel_indices) >= 6:
+        mel_beats = np.array([beats[i] for i in mel_indices], dtype=np.float64)
+        mel_pitches = np.array([pitches[i] for i in mel_indices], dtype=np.float64)
+        mel_durs = np.array([notes[i].duration_beats for i in mel_indices], dtype=np.float64)
+
+        # Find contiguous bursts of rapid short notes (<= 0.35 beats, IOI <= 0.38 beats)
+        burst: List[int] = []
+
+        def _flush_burst(cur_burst: List[int]) -> None:
+            if len(cur_burst) < 4:
+                return
+            b_start = beats[cur_burst[0]]
+            b_end = beats[cur_burst[-1]]
+            if b_end - b_start > 2.5:
+                return
+            # Estimate core melody register around this burst using longer notes (+-4 beats)
+            ctx_mask = (np.abs(mel_beats - (b_start + b_end) * 0.5) <= 4.5) & (mel_durs >= 0.40)
+            if not np.any(ctx_mask):
+                return
+            core_med = float(np.median(mel_pitches[ctx_mask]))
+            burst_pitches = [pitches[idx] for idx in cur_burst]
+            max_excursion = max(burst_pitches) - core_med
+            # Rapid ornamental flourish shooting >= 7 semitones above core melody & returning
+            if max_excursion >= 7.0 and (pitches[cur_burst[0]] <= core_med + 5 or pitches[cur_burst[-1]] <= core_med + 5):
+                for idx in cur_burst:
+                    if pitches[idx] >= core_med + 4 or notes[idx].duration_beats <= 0.32:
+                        roles[idx] = "inner"
+
+        for k, idx in enumerate(mel_indices):
+            is_fast = notes[idx].duration_beats <= 0.36
+            if is_fast and (not burst or (beats[idx] - beats[burst[-1]]) <= 0.38):
+                burst.append(idx)
+            else:
+                _flush_burst(burst)
+                burst = [idx] if is_fast else []
+        _flush_burst(burst)
+
+    # 2. Skyline continuity filter: suppress middle-register ostinato/pulsing accompaniment
+    # notes while keeping genuine melodic drop-downs (e.g., 8th note right after a high peak).
     mel_indices = [i for i, r in enumerate(roles) if r == "melody"]
     if len(mel_indices) >= 3:
         mel_beats = np.array([beats[i] for i in mel_indices], dtype=np.float64)
@@ -168,11 +207,11 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
         mel_pitches = np.array([pitches[i] for i in mel_indices], dtype=np.float64)
         mel_durs = np.array([notes[i].duration_beats for i in mel_indices], dtype=np.float64)
 
-        for idx in mel_indices:
+        for pos, idx in enumerate(mel_indices):
             b = beats[idx]
             p = pitches[idx]
             dur = notes[idx].duration_beats
-            win = (mel_beats <= b + 2.4) & (mel_ends >= b - 2.4)
+            win = (mel_beats <= b + 2.8) & (mel_ends >= b - 2.8)
             if not np.any(win):
                 continue
             win_p = mel_pitches[win]
@@ -183,17 +222,40 @@ def _classify_voices(notes: Sequence[NoteEvent]) -> Tuple[List[str], List[int]]:
                 if np.any(sustained_mask)
                 else float(np.percentile(win_p, 80))
             )
-            # If this candidate is noticeably lower than the surrounding melody skyline
-            # and is short or pulsing rapidly, it belongs to inner accompaniment.
-            if p <= skyline - 6.0 and dur <= 0.75:
+
+            same_band_count = int(np.sum((np.abs(beats - b) <= 1.5) & (np.abs(pitches - p) <= 2)))
+            near_higher = np.any((beats <= b + 2.2) & (ends >= b - 2.2) & (pitches >= p + 5))
+
+            # Suppress pulsing/ostinato dots sitting well below the singing skyline
+            if dur <= 0.60 and same_band_count >= 3 and near_higher and p <= skyline - 4.0:
                 roles[idx] = "inner"
                 continue
 
-            # Also check if a higher active note was sounding nearby while this note repeats rapidly
-            near_higher = np.any((beats <= b + 1.2) & (ends >= b - 1.2) & (pitches >= p + 6))
-            same_band_count = int(np.sum((np.abs(beats - b) <= 1.0) & (np.abs(pitches - p) <= 2)))
-            if near_higher and dur <= 0.55 and same_band_count >= 3:
-                roles[idx] = "inner"
+            # Only suppress non-ostinato lower candidates if deep in accompaniment register (>= 9 semitones below)
+            # and not bridging smoothly into the next melody note
+            if p <= skyline - 9.0 and dur <= 0.65:
+                next_mel_p = pitches[mel_indices[pos + 1]] if pos + 1 < len(mel_indices) else p
+                if abs(next_mel_p - p) > 5:
+                    roles[idx] = "inner"
+
+    # 3. Octave doubling pass (e.g. Pop Chorus right-hand C5 + C6 octave melody)
+    # Require rhythmic/duration similarity so short 16th-note inner ostinatos aren't mistaken for octaves.
+    mel_set = {i for i, r in enumerate(roles) if r == "melody"}
+    for idx in list(mel_set):
+        b = beats[idx]
+        p = pitches[idx]
+        dur_m = max(0.1, notes[idx].duration_beats)
+        for cand in range(max(0, idx - 12), min(n_count, idx + 12)):
+            if cand in mel_set:
+                continue
+            dur_c = max(0.1, notes[cand].duration_beats)
+            if (
+                abs(beats[cand] - b) <= 0.08
+                and pitches[cand] == p - 12
+                and pitches[cand] >= 52
+                and (dur_c / dur_m) >= 0.45
+            ):
+                roles[cand] = "melody"
 
     return roles, chord_sizes
 
@@ -235,7 +297,7 @@ def _detect_texture_mode(
 
 
 def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[int]:
-    """Group notes into musical phrases based on rests, melody gaps, and 4-bar boundaries."""
+    """Group notes into musical phrases based on real rests and 8-bar sentence boundaries."""
     if not notes:
         return []
 
@@ -253,8 +315,8 @@ def _segment_phrases(notes: Sequence[NoteEvent], roles: Sequence[str]) -> List[i
 
         should_split = (
             gap >= 1.75
-            or (roles[i] == "melody" and melody_gap >= 1.5 and bars_in_phrase >= 2)
-            or (bars_in_phrase >= 4 and cur.beat_in_bar < 0.25 and roles[i] in ("melody", "bass"))
+            or (roles[i] == "melody" and melody_gap >= 1.15 and bars_in_phrase >= 2)
+            or (bars_in_phrase >= 8 and cur.beat_in_bar < 0.25 and roles[i] in ("melody", "bass"))
         )
         if should_split:
             current_phrase += 1
@@ -334,11 +396,11 @@ def _melodic_detail_offsets(
         if pos > 0:
             prev = notes[mel_indices[pos - 1]]
             leap = cur.pitch - prev.pitch
-            # Expressive lean-in on upward melodic leaps
-            if leap >= 4:
-                out[idx] += min(7.0, 2.2 + (leap - 3) * 0.65)
-            elif leap <= -4 and cur.duration_beats >= 0.75:
-                out[idx] -= min(4.5, 1.5 + abs(leap + 3) * 0.35)
+            # Subtle, tasteful lean-in on upward melodic leaps without jarring spikes
+            if leap >= 4 and leap != 12:
+                out[idx] += min(4.2, 1.5 + (leap - 3) * 0.38)
+            elif leap <= -4 and leap != -12 and cur.duration_beats >= 0.9:
+                out[idx] -= min(3.0, 1.0 + abs(leap + 3) * 0.22)
 
             # Phrase-end breathing taper on long descending resolutions
             is_phrase_end = (
@@ -346,11 +408,11 @@ def _melodic_detail_offsets(
                 or phrase_ids[mel_indices[pos + 1]] != phrase_ids[idx]
             )
             if is_phrase_end and cur.duration_beats >= 1.0 and leap <= 0:
-                out[idx] -= 5.5
+                out[idx] -= 4.5
 
         # Pickup / anacrusis swell right before beat 1 of a bar
         if cur.beat_in_bar >= cur.beats_per_bar - 0.65 and cur.duration_beats <= 0.75:
-            out[idx] += 3.5
+            out[idx] += 2.5
 
     return out
 
@@ -424,13 +486,46 @@ def _section_envelope(
 
         out[i] = float(matched.energy_offset) + curve_delta
 
-    # Smooth transitions across section boundaries
+    # Smooth macro section transitions via beat-distance Gaussian kernel (~1.4 bars)
+    # so crescendos and decrescendos glide seamlessly across barlines.
     if n_count >= 5:
-        smoothed = out.copy()
-        for i in range(1, n_count - 1):
-            smoothed[i] = 0.2 * out[i - 1] + 0.6 * out[i] + 0.2 * out[i + 1]
+        beats_arr = np.array([n.start_beat for n in notes], dtype=np.float64)
+        sigma = 5.0
+        smoothed = np.zeros(n_count, dtype=np.float64)
+        for i in range(n_count):
+            win = np.abs(beats_arr - beats_arr[i]) <= 10.0
+            d = beats_arr[win] - beats_arr[i]
+            w = np.exp(-0.5 * (d / sigma) ** 2)
+            smoothed[i] = float(np.sum(w * out[win]) / max(1e-6, float(np.sum(w))))
         return smoothed
     return out
+
+
+def _smooth_melody_line(
+    notes: Sequence[NoteEvent],
+    roles: Sequence[str],
+    phrase_ids: Sequence[int],
+    raw_vel: np.ndarray,
+) -> np.ndarray:
+    """Keep singing melody notes flowing coherently within each phrase without sudden jumps."""
+    mel_indices = [i for i, r in enumerate(roles) if r == "melody"]
+    if len(mel_indices) < 3:
+        return raw_vel
+
+    vel = raw_vel.copy()
+    for pos in range(1, len(mel_indices) - 1):
+        i_prev = mel_indices[pos - 1]
+        i_cur = mel_indices[pos]
+        i_next = mel_indices[pos + 1]
+        if phrase_ids[i_prev] != phrase_ids[i_cur] or phrase_ids[i_cur] != phrase_ids[i_next]:
+            continue
+        # Leave octave twin pairs untouched relative to each other
+        if abs(notes[i_cur].start_beat - notes[i_prev].start_beat) <= 0.08:
+            continue
+        if abs(notes[i_next].start_beat - notes[i_cur].start_beat) <= 0.08:
+            continue
+        vel[i_cur] = 0.22 * raw_vel[i_prev] + 0.56 * raw_vel[i_cur] + 0.22 * raw_vel[i_next]
+    return vel
 
 
 def _smooth_arpeggios(
@@ -552,7 +647,7 @@ def humanize_notes(
         # 3. Pop meter groove & subdivision softness
         groove = _groove_offset(note, params)
         if role == "melody" and effective_texture == "solo" and groove < 0:
-            groove *= 0.35
+            groove *= 0.15  # Keep singing melody line smooth across syncopations
         v += groove * (0.85 + 0.15 * expressiveness)
 
         # 4. Phrase breath arc + melodic micro-details + macro section envelope
@@ -565,11 +660,13 @@ def humanize_notes(
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
         if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":
-            v += min(5.0, (note.duration_beats - 1.5) * 1.6)
+            v += min(4.5, (note.duration_beats - 1.5) * 1.4)
 
         raw_velocities[i] = v
 
-    # 6. Smooth fast runs & arpeggios gently without washing out accents
+    # 6. Smooth melody phrase continuity & fast accompaniment runs
+    if effective_texture == "solo":
+        raw_velocities = _smooth_melody_line(notes, roles, phrase_ids, raw_velocities)
     raw_velocities = _smooth_arpeggios(notes, roles, raw_velocities, params.arpeggio_smoothing * 0.75)
 
     # 7. Preserve relative original expressive contour when original_blend > 0, plus micro-jitter
@@ -586,7 +683,7 @@ def humanize_notes(
             target = raw_velocities[i] + blend * (float(note.velocity) - orig_mean) * 1.15
         else:
             target = (1.0 - blend) * raw_velocities[i] + blend * float(note.velocity)
-        jitter_scale = params.human_jitter * (0.75 if roles[i] == "melody" else 1.1)
+        jitter_scale = params.human_jitter * (0.55 if roles[i] == "melody" else 1.05)
         jitter = float(rng.normal(0.0, max(0.0, jitter_scale)))
         clamped = _soft_clamp(target + jitter, params.min_velocity, params.max_velocity)
         final_velocities.append(clamped)

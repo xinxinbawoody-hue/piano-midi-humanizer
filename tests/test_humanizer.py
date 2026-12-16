@@ -149,6 +149,95 @@ class TestMidiIoAndEngine(unittest.TestCase):
         self.assertEqual(len(misclassified_dots), 0)
         self.assertGreater(high_exp.stats["humanized_std"], low_exp.stats["humanized_std"])
 
+    def test_ornamental_arpeggio_run_suppressed_and_octave_melody_preserved(self) -> None:
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(80), time=0))
+
+        events = []
+
+        def add(pitch: int, sb: float, dur: float) -> None:
+            events.append((int(sb * tpb), mido.Message("note_on", note=pitch, velocity=85, time=0)))
+            events.append((int((sb + dur) * tpb), mido.Message("note_off", note=pitch, velocity=0, time=0)))
+
+        # Bars 0-1: sustained melody around E5 (76) + ornamental run shooting up to C7 (96) and back
+        add(76, 0.0, 2.0)
+        add(74, 2.0, 1.0)
+        add(72, 3.0, 1.0)
+        run_pitches = [72, 76, 79, 84, 88, 91, 96, 91, 88, 84, 79, 76]
+        for idx, rp in enumerate(run_pitches):
+            add(rp, 4.0 + idx * 0.16, 0.14)
+        add(76, 6.0, 2.0)
+
+        # Bars 2-3: Octave melody C5 (72) + C6 (84) with bass
+        for bar_b in (8.0, 9.0, 10.0, 11.0, 12.0, 14.0):
+            add(84, bar_b, 0.85)
+            add(72, bar_b, 0.85)
+            add(48, bar_b, 0.9)
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+        res = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_ballad"))
+
+        # High peak note of the rapid ornamental run (pitch 96) should be suppressed to inner
+        run_peak = [d for n, d in zip(parsed.notes, res.details) if n.pitch == 96]
+        self.assertEqual(len(run_peak), 1)
+        self.assertEqual(run_peak[0].role, "inner")
+
+        # Octave twin C5 (72) paired with C6 (84) in bars 2-3 should be preserved as melody
+        oct_lowers = [
+            d for n, d in zip(parsed.notes, res.details) if n.start_beat >= 8.0 and n.pitch == 72
+        ]
+        self.assertGreater(len(oct_lowers), 0)
+        self.assertTrue(all(d.role == "melody" for d in oct_lowers))
+
+    def test_eighth_note_after_high_peak_stays_melody(self) -> None:
+        tpb = 480
+        mid = mido.MidiFile(type=0, ticks_per_beat=tpb)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(80), time=0))
+
+        events = []
+
+        def add(pitch: int, sb: float, dur: float) -> None:
+            events.append((int(sb * tpb), mido.Message("note_on", note=pitch, velocity=85, time=0)))
+            events.append((int((sb + dur) * tpb), mido.Message("note_off", note=pitch, velocity=0, time=0)))
+
+        for bar in range(3):
+            b0 = bar * 4.0
+            add(79, b0 + 0.0, 0.45)  # high peak G5
+            add(67, b0 + 0.5, 0.45)  # 8th note G4 immediately following peak
+            add(71, b0 + 1.0, 1.0)   # B4
+            add(71, b0 + 2.0, 1.5)   # B4
+            add(48, b0 + 0.0, 3.5)   # Bass C3
+
+        events.sort(key=lambda item: (item[0], 0 if item[1].type == "note_off" else 1))
+        last = 0
+        for tick, msg in events:
+            track.append(msg.copy(time=tick - last))
+            last = tick
+        track.append(mido.MetaMessage("end_of_track", time=0))
+
+        buf = io.BytesIO()
+        mid.save(file=buf)
+        parsed = parse_midi_bytes(buf.getvalue())
+        res = humanize_notes(parsed.notes, HumanizeOptions(preset_id="pop_ballad"))
+
+        eighth_g4 = [d for n, d in zip(parsed.notes, res.details) if n.pitch == 67]
+        self.assertEqual(len(eighth_g4), 3)
+        self.assertTrue(all(d.role == "melody" for d in eighth_g4))
+
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
         out_bytes = apply_velocities_to_midi_bytes(self.sample_bytes, self.parsed.notes, res.velocities)
