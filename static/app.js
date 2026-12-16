@@ -315,16 +315,22 @@
     if (data.stats) {
       const eff = data.stats.effective_texture || "solo";
       const req = data.stats.texture_mode || "auto";
-      if (eff === "balanced") {
+      const selectedMode = els.selTextureMode.value;
+      if (selectedMode === "balanced" && req !== "balanced") {
+        els.textureBadge.textContent = "需重启后台生效";
+        els.textureBadge.style.color = "var(--amber, #d97706)";
+        els.textureStatusText.textContent =
+          "检测到后台 Python 服务仍是旧版本，已暂时回退为自动识别。请关闭黑色命令行窗口，重新双击桌面快捷方式「流行钢琴 MIDI 拟人化」启动后再试！";
+      } else if (eff === "balanced") {
         els.textureBadge.textContent = "均衡自然模式";
         els.textureBadge.style.color = "var(--green)";
         els.textureStatusText.textContent =
-          "当前按「均衡自然」处理：已关闭主旋律与伴奏间的硬性落差，所有声部按平滑音高分布、乐句起伏与手指惯性统一自然演奏。";
+          "当前按「均衡自然」处理：已完全关闭主旋律加权与高音倾斜，所有声部统一按乐句起伏、段落强弱与节拍律动自然演奏。";
       } else if (eff === "accomp") {
         els.textureBadge.textContent = req === "auto" ? "自动识别：纯伴奏" : "纯伴奏模式";
         els.textureBadge.style.color = "var(--blue)";
         els.textureStatusText.textContent =
-          "当前按「纯伴奏织体」处理：已关闭激进的主旋律单音突出，和弦顶音仅保留柔和明亮度，为人声/主奏留出空间。";
+          "当前按「纯伴奏织体」处理：已关闭主旋律突出，内声部仅极轻柔化，整体平稳柔和、不抢人声或主奏。";
       } else {
         els.textureBadge.textContent = req === "auto" ? "自动识别：钢琴独奏" : "钢琴独奏模式";
         els.textureBadge.style.color = "var(--accent)";

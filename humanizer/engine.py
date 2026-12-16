@@ -685,25 +685,16 @@ def humanize_notes(
         v = float(params.base_velocity)
 
         if effective_texture == "balanced":
-            # Balanced natural mode: avoid aggressive melody/inner binary cliffs.
-            # Uses smooth continuous register warmth + gentle chord voicing + full phrase/groove shaping.
-            v += max(-4.5, min(6.5, (note.pitch - 64) * 0.16))
-            if chord_sizes[i] >= 2:
-                if role == "melody":
-                    v += 2.8
-                elif role == "bass":
-                    v += 2.2
-                else:
-                    v -= 2.8
+            # Balanced natural mode: zero melody/register boosting or inner attenuation.
+            # Every voice moves together via musical phrasing, sections, groove, and inertia.
+            pass
         elif effective_texture == "accomp":
-            # Pure accompaniment: keep top chord/arpeggio voices gentle and supportive
+            # Pure accompaniment: keep top chord/arpeggio voices gentle and never boost melody
             v -= 4.0
-            if role == "melody":
-                v += min(4.0, params.melody_boost * 0.22)
-            elif role == "bass":
-                v += params.bass_boost * 0.90
-            else:
-                v -= params.inner_attenuation * 0.65
+            if role == "bass":
+                v += params.bass_boost * 0.45
+            elif role == "inner":
+                v -= params.inner_attenuation * 0.22
         else:
             # 1. Solo voice hierarchy (melody sings clearly, inner chords stay soft & airy)
             if role == "melody":
@@ -714,22 +705,25 @@ def humanize_notes(
                 v -= params.inner_attenuation * (0.9 + 0.15 * expressiveness)
 
         # 2. Chord density compensation (tame thick 4+ note chords)
-        if chord_sizes[i] >= 3 and role == "inner":
-            v -= min(10.0, (chord_sizes[i] - 2) * (1.8 if effective_texture == "balanced" else 2.6))
+        if chord_sizes[i] >= 3:
+            if effective_texture == "balanced":
+                # Apply uniformly across all notes in a thick chord so top notes never spike out
+                v -= min(6.0, (chord_sizes[i] - 2) * 1.4)
+            elif role == "inner":
+                density_step = 1.2 if effective_texture == "accomp" else 2.6
+                v -= min(10.0, (chord_sizes[i] - 2) * density_step)
 
         # 3. Pop meter groove & subdivision softness
         groove = _groove_offset(note, params)
         if role == "melody" and effective_texture == "solo" and groove < 0:
             groove *= 0.15  # Keep singing melody line smooth across syncopations
-        elif effective_texture == "balanced" and groove < 0:
-            groove *= 0.65
         v += groove * (0.85 + 0.15 * expressiveness)
 
         # 4. Phrase breath arc + melodic micro-details + role-weighted macro section envelope
         if effective_texture == "balanced":
             v += phrase_env[i] * 0.90 + section_env[i] * 0.85
         elif effective_texture == "accomp":
-            v += phrase_env[i] * 0.78 + section_env[i] * 0.72
+            v += phrase_env[i] * 0.78 + section_env[i] * 0.72 + detail_env[i] * 0.25
         else:
             if role == "melody":
                 v += phrase_env[i] * 0.95 + section_env[i] * 0.95
@@ -737,7 +731,7 @@ def humanize_notes(
                 v += phrase_env[i] * 0.65 + section_env[i] * 0.68
             else:
                 v += phrase_env[i] * 0.50 + section_env[i] * 0.48
-        v += detail_env[i] * (0.5 if effective_texture == "balanced" else 1.0)
+            v += detail_env[i]
 
         # 5. Subtle duration weighting (long sustained notes lean warmer/fuller)
         if note.duration_beats >= 1.5 and role == "melody" and effective_texture == "solo":

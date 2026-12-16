@@ -459,6 +459,10 @@ class TestMidiIoAndEngine(unittest.TestCase):
             notes,
             HumanizeOptions(preset_id="pop_ballad", texture_mode="balanced", seed=42),
         )
+        accomp_res = humanize_notes(
+            notes,
+            HumanizeOptions(preset_id="pop_ballad", texture_mode="accomp", seed=42),
+        )
 
         self.assertEqual(balanced_res.stats["effective_texture"], "balanced")
         self.assertEqual(balanced_res.stats["texture_mode"], "balanced")
@@ -466,7 +470,20 @@ class TestMidiIoAndEngine(unittest.TestCase):
 
         solo_gap = float(solo_res.stats["melody_avg"]) - float(solo_res.stats["inner_avg"])
         balanced_gap = float(balanced_res.stats["melody_avg"]) - float(balanced_res.stats["inner_avg"])
-        self.assertLess(balanced_gap, solo_gap - 8.0)
+        accomp_gap = float(accomp_res.stats["melody_avg"]) - float(accomp_res.stats["inner_avg"])
+        self.assertLess(balanced_gap, solo_gap - 15.0)
+        self.assertLess(accomp_gap, solo_gap - 12.0)
+
+        # Compare simultaneous chord top vs inner at identical quarter-beat timestamps:
+        # balanced mode adds virtually no artificial top-note spike
+        bal_same_beat_diffs = []
+        for idx_b, n_b in enumerate(notes):
+            if balanced_res.details[idx_b].role == "melody":
+                for idx_i, n_i in enumerate(notes):
+                    if balanced_res.details[idx_i].role == "inner" and abs(n_i.start_beat - n_b.start_beat) < 0.05:
+                        bal_same_beat_diffs.append(balanced_res.velocities[idx_b] - balanced_res.velocities[idx_i])
+        self.assertGreater(len(bal_same_beat_diffs), 0)
+        self.assertLessEqual(abs(sum(bal_same_beat_diffs) / len(bal_same_beat_diffs)), 4.0)
 
     def test_lossless_write_back_preserves_pedals_tempo_and_ticks(self) -> None:
         res = humanize_notes(self.parsed.notes, HumanizeOptions(preset_id="pop_acg"))
