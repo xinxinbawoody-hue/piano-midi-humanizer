@@ -1155,19 +1155,27 @@
     if (state.notes.length) drawCanvas();
   }
 
+  // Smaller pointer movements count as a click, not a drag.
+  const DRAG_THRESHOLD_PX = 5;
+
   function applyVelocitySingleOrBrush(mx, my, dragState) {
     if (state.velocityView === "original") {
       setVelocityView("compare");
     }
     const g = dragState.g;
-    const rawVel = Math.round(((g.velTop + g.velHeight - my) / g.velHeight) * 127);
-    const vel = Math.max(1, Math.min(127, rawVel));
-
     if (!dragState.sweepMode && Math.abs(mx - dragState.startMx) > 14) {
       dragState.sweepMode = true;
     }
 
-    if (!dragState.sweepMode && dragState.lockedNote) {
+    // One note follows the drag distance, so it never jumps to the pointer height.
+    // Drawing across several notes sets them to the pointer height.
+    const single = !dragState.sweepMode && dragState.lockedNote;
+    const rawVel = single
+      ? dragState.origVel + ((dragState.startMy - my) / g.velHeight) * 127
+      : ((g.velTop + g.velHeight - my) / g.velHeight) * 127;
+    const vel = Math.max(1, Math.min(127, Math.round(rawVel)));
+
+    if (single) {
       dragState.lockedNote.new_velocity = vel;
       state.selectedNote = dragState.lockedNote;
       refreshInspectorUi();
@@ -1199,22 +1207,25 @@
     const hit = hitTestCanvas(mx, my);
 
     if (hit.zone === "velocity") {
-      pushUndoSnapshot();
-      const locked = hit.note || state.selectedNote || null;
+      // A click only selects. Velocity changes once the pointer is dragged.
+      const locked = hit.note;
       if (locked) {
         state.selectedNote = locked;
+        refreshInspectorUi();
+        drawCanvas();
       }
       state.drag = {
         type: "velocity",
         lockedNote: locked,
+        origVel: locked ? locked.new_velocity : 0,
         sweepMode: false,
         startMx: mx,
+        startMy: my,
         lastMx: mx,
         g: hit.g,
         layouts: hit.layouts || [],
-        moved: true,
+        moved: false,
       };
-      applyVelocitySingleOrBrush(mx, my, state.drag);
       state.suppressNextClick = true;
       return;
     }
@@ -1246,18 +1257,18 @@
     const { mx, my } = getWorldPointer(e);
     const d = state.drag;
 
+    const dx = mx - d.startMx;
+    const dy = my - d.startMy;
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+    if (!d.moved) {
+      pushUndoSnapshot();
+      d.moved = true;
+    }
+
     if (d.type === "velocity") {
       applyVelocitySingleOrBrush(mx, my, d);
       d.lastMx = mx;
       return;
-    }
-
-    const dx = mx - d.startMx;
-    const dy = my - d.startMy;
-    if (!d.moved && Math.hypot(dx, dy) < 3) return;
-    if (!d.moved) {
-      pushUndoSnapshot();
-      d.moved = true;
     }
 
     const n = d.note;
