@@ -47,6 +47,10 @@
     rafId: null,
     activeVoices: [],
     activeBufferSource: null,
+    // Single-note preview: the note now sounding, and rendered notes by sound font, pitch and velocity
+    previewVoice: null,
+    previewToken: 0,
+    previewBuffers: new Map(),
   };
 
   const els = {
@@ -1128,10 +1132,68 @@
     }, 180);
   }
 
-  function previewSingleNote(note) {
+  function stopPreviewVoice() {
+    if (!state.previewVoice) return;
+    const { source, gain } = state.previewVoice;
+    state.previewVoice = null;
+    const now = state.audioCtx.currentTime;
+    gain.gain.setTargetAtTime(0, now, 0.03); // short fade, so quick clicks don't crackle
+    source.stop(now + 0.2);
+  }
+
+  async function getPreviewBuffer(pitch, velocity, durationSec) {
+    const key = `${state.sf2Path}|${pitch}|${velocity}|${durationSec}`;
+    const cached = state.previewBuffers.get(key);
+    if (cached) return cached;
+    const resp = await fetch("/api/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sf2_path: state.sf2Path,
+        notes: [{ pitch, start_sec: 0, end_sec: durationSec, velocity }],
+        pedals: [],
+      }),
+    });
+    if (!resp.ok) throw new Error("单音渲染失败");
+    const buffer = await state.audioCtx.decodeAudioData(await resp.arrayBuffer());
+    if (state.previewBuffers.size >= 200) {
+      state.previewBuffers.delete(state.previewBuffers.keys().next().value);
+    }
+    state.previewBuffers.set(key, buffer);
+    return buffer;
+  }
+
+  // Play one note with the selected sound source, at the velocity currently shown.
+  async function previewSingleNote(note) {
     if (!note) return;
     ensureAudioContext();
-    triggerSynthNote({ ...note, start_sec: 0, end_sec: Math.min(0.8, Math.max(0.25, note.end_sec - note.start_sec)) }, state.audioCtx.currentTime + 0.01, note.new_velocity);
+    const token = ++state.previewToken;
+    const velocity = state.velocityView === "original" ? note.original_velocity : note.new_velocity;
+    const length = note.end_sec - note.start_sec;
+
+    if (state.audioEngine === "sf2" && state.sf2Available) {
+      try {
+        const durationSec = Number(Math.min(2, Math.max(0.3, length)).toFixed(1));
+        const buffer = await getPreviewBuffer(note.pitch, velocity, durationSec);
+        if (token !== state.previewToken) return; // a newer click replaced this one
+        stopPreviewVoice();
+        const source = state.audioCtx.createBufferSource();
+        const gain = state.audioCtx.createGain();
+        source.buffer = buffer;
+        source.connect(gain);
+        gain.connect(state.masterGain.input);
+        source.start();
+        state.previewVoice = { source, gain };
+        return;
+      } catch (_) {
+        if (token !== state.previewToken) return;
+      }
+    }
+    triggerSynthNote(
+      { ...note, start_sec: 0, end_sec: Math.min(0.8, Math.max(0.25, length)) },
+      state.audioCtx.currentTime + 0.01,
+      velocity
+    );
   }
 
   function deleteSelectedNote() {
@@ -1233,6 +1295,7 @@
     if (hit.zone === "note_move" || hit.zone === "note_resize") {
       const n = hit.note;
       state.selectedNote = n;
+      if (!state.isPlaying) previewSingleNote(n);
       refreshInspectorUi();
       drawCanvas();
       state.drag = {
@@ -1368,7 +1431,7 @@
         const sign = diff >= 0 ? `+${diff}` : `${diff}`;
         els.hoverInfo.textContent = `音符 ${pitchToName(found.pitch)} (${roleCn}) | 第 ${found.bar_index + 1} 小节 | 原力度 ${found.original_velocity} → 新力度 ${found.new_velocity} (${sign})`;
       } else {
-        els.hoverInfo.textContent = "提示：空格键暂停/继续 · Ctrl+滚轮缩放 · 在力度区拖动可手绘力度 · 拖动音符可改音高/位置/长短 · 双击空白加音符";
+        els.hoverInfo.textContent = "提示：空格键暂停/继续 · 暂停时点击音符可试听 · Ctrl+滚轮缩放 · 在力度区拖动可手绘力度 · 拖动音符可改音高/位置/长短 · 双击空白加音符";
       }
       drawCanvas();
     }
@@ -1565,6 +1628,8 @@
   }
 
   function stopAudioNodesOnly() {
+    state.previewToken++;
+    stopPreviewVoice();
     clearInterval(state.schedulerId);
     cancelAnimationFrame(state.rafId);
     state.schedulerId = null;
