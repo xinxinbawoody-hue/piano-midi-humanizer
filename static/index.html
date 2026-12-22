@@ -115,6 +115,20 @@
               </div>
               <div class="slider-item">
                 <div class="slider-label">
+                  <span>句内强弱 (每一小句的强调与渐强)</span>
+                  <strong id="valFigureDepth">1.5</strong>
+                </div>
+                <input id="rngFigureDepth" type="range" min="0" max="3" step="0.1" value="1.5" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-label">
+                  <span>段落对比 (轻段与重段的差距)</span>
+                  <strong id="valSectionContrast">1.00x</strong>
+                </div>
+                <input id="rngSectionContrast" type="range" min="0" max="1.6" step="0.05" value="1.00" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-label">
                   <span>基准力度</span>
                   <strong id="valBaseVel">74</strong>
                 </div>
@@ -157,7 +171,7 @@
               </div>
               <div class="slider-item">
                 <div class="slider-label">
-                  <span>保留原版力度比例</span>
+                  <span>保留原曲自带的段落起伏</span>
                   <strong id="valOrigBlend">20%</strong>
                 </div>
                 <input id="rngOrigBlend" type="range" min="0" max="80" step="5" value="20" />
@@ -370,7 +384,7 @@
 
           <div class="card">
             <div class="card-header-row">
-              <div class="card-title">乐句段落动态导演</div>
+              <div class="card-title">段落轻重（每段可以自己选）</div>
               <span id="analysisBadge" class="mini-badge">等待分析</span>
             </div>
             <p id="analysisComment" class="analysis-comment">载入 MIDI 后将自动分析曲式与段落起伏。</p>

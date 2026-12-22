@@ -56,6 +56,7 @@ def _build_sections_from_payload(raw_sections: Any, total_bars: int) -> List[Sec
                 dynamic_curve=str(item.get("dynamic_curve", "arch")),
                 intensity=float(item.get("intensity", 1.0)),
                 notes=str(item.get("notes", "")),
+                level=str(item.get("level", "auto")),
             )
         )
     return result
@@ -122,6 +123,8 @@ def process_humanize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         seed=int(opt_dict.get("seed", 42)),
         texture_mode=str(opt_dict.get("texture_mode", "auto")),
         expressiveness=float(opt_dict.get("expressiveness", 1.0)),
+        figure_depth=float(opt_dict.get("figure_depth", 1.5)),
+        section_contrast=float(opt_dict.get("section_contrast", 1.0)),
         sections=sections,
     )
 

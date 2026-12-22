@@ -947,7 +947,7 @@ body.theme-dark .status-banner.info {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 185px;
+  max-height: 340px;
   overflow-y: auto;
 }
 
@@ -978,9 +978,14 @@ body.theme-dark .status-banner.info {
   font-size: 11px;
 }
 
-.section-offset {
-  font-weight: 700;
-  white-space: nowrap;
+.section-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.section-controls .select-input {
+  width: auto;
+  padding: 4px 6px;
 }
 
 .hidden {

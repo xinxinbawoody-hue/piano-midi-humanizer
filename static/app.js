@@ -126,6 +126,10 @@
     rngGroove: document.getElementById("rngGroove"),
     rngJitter: document.getElementById("rngJitter"),
     rngOrigBlend: document.getElementById("rngOrigBlend"),
+    rngFigureDepth: document.getElementById("rngFigureDepth"),
+    valFigureDepth: document.getElementById("valFigureDepth"),
+    rngSectionContrast: document.getElementById("rngSectionContrast"),
+    valSectionContrast: document.getElementById("valSectionContrast"),
     valBaseVel: document.getElementById("valBaseVel"),
     valMelodyBoost: document.getElementById("valMelodyBoost"),
     valInnerAtten: document.getElementById("valInnerAtten"),
@@ -204,6 +208,8 @@
     }
     els.valGroove.textContent = els.rngGroove.value;
     els.valJitter.textContent = els.rngJitter.value;
+    els.valFigureDepth.textContent = Number(els.rngFigureDepth.value).toFixed(1);
+    els.valSectionContrast.textContent = `${Number(els.rngSectionContrast.value).toFixed(2)}x`;
     els.valOrigBlend.textContent = `${els.rngOrigBlend.value}%`;
   }
 
@@ -233,7 +239,7 @@
         applyPresetToSliders(p);
         renderPresets();
         if (state.originalMidiBase64) {
-          runHumanize({ useAi: false });
+          runHumanize({ useAi: false, keepExistingSections: true });
         }
       });
       els.presetList.appendChild(btn);
@@ -254,6 +260,8 @@
       inner_attenuation: Number(els.rngInnerAtten.value),
       phrase_depth: Number(els.rngPhraseDepth.value),
       expressiveness: Number(els.rngExpressiveness ? els.rngExpressiveness.value : 1.0),
+      figure_depth: Number(els.rngFigureDepth.value),
+      section_contrast: Number(els.rngSectionContrast.value),
       groove_strength: Number(els.rngGroove.value),
       human_jitter: Number(els.rngJitter.value),
       original_blend: Number(els.rngOrigBlend.value) / 100,
@@ -321,7 +329,7 @@
       const req = data.stats.texture_mode || "auto";
       const selectedMode = els.selTextureMode.value;
       const engineVer = Number(data.stats.engine_version || 1);
-      if (engineVer < 3 || (selectedMode === "balanced" && req !== "balanced")) {
+      if (engineVer < 4 || (selectedMode === "balanced" && req !== "balanced")) {
         els.textureBadge.textContent = "需重启后台生效";
         els.textureBadge.style.color = "var(--amber, #d97706)";
         els.textureStatusText.textContent =
@@ -377,6 +385,60 @@
     `;
   }
 
+  const LEVEL_NAMES = { pp: "很轻", p: "轻", mf: "中", f: "重", ff: "很重" };
+  const CURVE_NAMES = {
+    arch: "自然起伏",
+    steady: "平稳",
+    crescendo: "渐强",
+    decrescendo: "渐弱",
+    climax: "高潮保持",
+  };
+
+  function sectionStorageKey() {
+    return `section-levels:${state.filename}`;
+  }
+
+  function saveSectionChoices() {
+    const choices = {};
+    state.aiAnalysis.sections.forEach((sec) => {
+      choices[`${sec.start_bar}-${sec.end_bar}`] = { level: sec.level, curve: sec.dynamic_curve };
+    });
+    try {
+      localStorage.setItem(sectionStorageKey(), JSON.stringify(choices));
+    } catch (_) {}
+  }
+
+  // Bring back the choices made for this file last time. Returns true if any applied.
+  function restoreSectionChoices() {
+    let choices = null;
+    try {
+      choices = JSON.parse(localStorage.getItem(sectionStorageKey()) || "null");
+    } catch (_) {}
+    if (!choices || !state.aiAnalysis) return false;
+    let applied = false;
+    state.aiAnalysis.sections.forEach((sec) => {
+      const saved = choices[`${sec.start_bar}-${sec.end_bar}`];
+      if (!saved) return;
+      sec.level = saved.level;
+      sec.dynamic_curve = saved.curve;
+      applied = true;
+    });
+    return applied;
+  }
+
+  function buildSectionSelect(options, value, title, onChange) {
+    const select = document.createElement("select");
+    select.className = "select-input";
+    select.title = title;
+    options.forEach(([key, text]) => select.add(new Option(text, key, false, key === value)));
+    select.addEventListener("change", () => {
+      onChange(select.value);
+      saveSectionChoices();
+      runHumanize({ useAi: false, keepExistingSections: true });
+    });
+    return select;
+  }
+
   function renderAnalysis(analysis) {
     if (!analysis) return;
     els.analysisBadge.textContent = analysis.mode === "llm" ? "🤖 AI 乐句导演" : "✨ 本地智能分段";
@@ -385,15 +447,40 @@
     (analysis.sections || []).forEach((sec) => {
       const row = document.createElement("div");
       row.className = "section-row";
-      const sign = sec.energy_offset > 0 ? `+${sec.energy_offset}` : `${sec.energy_offset}`;
+      const target = ((state.stats && state.stats.section_levels) || []).find(
+        (item) => item.start_bar === sec.start_bar && item.end_bar === sec.end_bar
+      );
       row.innerHTML = `
         <span class="section-bars">第 ${sec.start_bar + 1}-${sec.end_bar + 1} 小节</span>
         <div class="section-main">
-          <div><strong>${sec.label}</strong> (${sec.dynamic_curve})</div>
-          <div class="section-note">${sec.notes || ""}</div>
+          <strong></strong>
+          <div class="section-note"></div>
         </div>
-        <span class="section-offset">${sign}</span>
+        <div class="section-controls"></div>
       `;
+      row.querySelector("strong").textContent = sec.label;
+      row.querySelector(".section-note").textContent = target
+        ? `力度目标 ${Math.round(target.start)} → ${Math.round(target.end)}`
+        : sec.notes || "";
+      const autoName = target && target.chosen === "auto" ? `自动（${LEVEL_NAMES[target.level]}）` : "自动";
+      row.querySelector(".section-controls").append(
+        buildSectionSelect(
+          [["auto", autoName], ...Object.entries(LEVEL_NAMES)],
+          sec.level || "auto",
+          "这一段弹多重",
+          (value) => {
+            sec.level = value;
+          }
+        ),
+        buildSectionSelect(
+          Object.entries(CURVE_NAMES),
+          sec.dynamic_curve,
+          "这一段的走向",
+          (value) => {
+            sec.dynamic_curve = value;
+          }
+        )
+      );
       els.sectionList.appendChild(row);
     });
   }
@@ -460,6 +547,9 @@
       state.originalMidiBase64 = arrayBufferToBase64(buf);
       state.aiAnalysis = null;
       await runHumanize({ useAi: false, keepExistingSections: false });
+      if (restoreSectionChoices()) {
+        await runHumanize({ useAi: false, keepExistingSections: true });
+      }
     } catch (err) {
       showBanner(`读取文件失败：${err.message}`, "error");
     }
@@ -1821,6 +1911,8 @@
     els.rngGroove,
     els.rngJitter,
     els.rngOrigBlend,
+    els.rngFigureDepth,
+    els.rngSectionContrast,
   ].forEach((input) => {
     input.addEventListener("input", () => {
       updateSliderLabels();

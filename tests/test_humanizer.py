@@ -544,7 +544,7 @@ class TestMidiIoAndEngine(unittest.TestCase):
         accomp_res = humanize_notes(notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="accomp", seed=42))
         balanced_res = humanize_notes(notes, HumanizeOptions(preset_id="pop_ballad", texture_mode="balanced", seed=42))
 
-        self.assertEqual(accomp_res.stats["engine_version"], 3)
+        self.assertEqual(accomp_res.stats["engine_version"], 4)
         chord_phrases = {accomp_res.details[i].phrase_id for i in chord_indices}
         self.assertEqual(len(chord_phrases), 1)
 
@@ -573,6 +573,94 @@ class TestMidiIoAndEngine(unittest.TestCase):
         self.assertEqual(len(re_parsed.notes), len(self.parsed.notes))
         self.assertEqual([n.start_tick for n in re_parsed.notes], [n.start_tick for n in self.parsed.notes])
         self.assertEqual([n.velocity for n in re_parsed.notes], res.velocities)
+
+
+class TestExpression(unittest.TestCase):
+    """Two-hand pattern: a 16th-note figure over a left-hand note, in G major."""
+
+    @staticmethod
+    def _notes(figure, bars=8, lead_velocity=80):
+        from humanizer.midi_io import NoteEvent
+
+        notes = []
+
+        def add(track, pitch, beat, duration):
+            notes.append(
+                NoteEvent(
+                    index=len(notes),
+                    track=track,
+                    msg_index=len(notes),
+                    channel=0,
+                    pitch=pitch,
+                    velocity=lead_velocity,
+                    start_tick=int(beat * 480),
+                    end_tick=int((beat + duration) * 480),
+                    start_sec=beat * 0.8,
+                    end_sec=(beat + duration) * 0.8,
+                    start_beat=beat,
+                    duration_beats=duration,
+                    bar_index=int(beat // 4),
+                    beat_in_bar=beat % 4.0,
+                    beats_per_bar=4.0,
+                )
+            )
+
+        for bar in range(bars):
+            for beat in range(4):
+                if beat % 2 == 0:
+                    add(1, 48, bar * 4 + beat, 1.9)
+                for step, pitch in enumerate(figure):
+                    add(0, pitch, bar * 4 + beat + 0.25 * step, 0.2)
+        return notes
+
+    def _figure_means(self, figure, **options):
+        notes = self._notes(figure)
+        res = humanize_notes(notes, HumanizeOptions(texture_mode="solo", human_jitter=0.0, **options))
+        return [
+            sum(v for n, v in zip(notes, res.velocities) if n.track == 0 and n.pitch == p) / 32.0
+            for p in figure
+        ]
+
+    def test_falling_figure_accents_first_note_then_fades(self) -> None:
+        do, ti, sol = self._figure_means([67, 66, 62])
+        self.assertGreater(do - ti, 10.0)
+        self.assertGreater(ti, sol)
+
+    def test_rising_figure_grows(self) -> None:
+        ti, do, sol = self._figure_means([66, 67, 74])
+        self.assertGreater(do - ti, 6.0)
+        self.assertGreater(sol - do, 6.0)
+
+    def test_chosen_section_levels_create_contrast(self) -> None:
+        from humanizer.engine import SectionDirective
+
+        notes = self._notes([67, 66, 62])
+        sections = [
+            SectionDirective(0, 3, level="p", dynamic_curve="steady"),
+            SectionDirective(4, 7, level="ff", dynamic_curve="steady"),
+        ]
+        res = humanize_notes(notes, HumanizeOptions(texture_mode="solo", sections=sections))
+        soft = [v for n, v in zip(notes, res.velocities) if n.bar_index < 4]
+        loud = [v for n, v in zip(notes, res.velocities) if n.bar_index >= 4]
+        self.assertGreater(sum(loud) / len(loud) - sum(soft) / len(soft), 35.0)
+        self.assertEqual([s["level"] for s in res.stats["section_levels"]], ["p", "ff"])
+
+    def test_left_hand_stays_under_melody_when_soft(self) -> None:
+        from humanizer.engine import SectionDirective
+
+        notes = self._notes([67, 66, 62])
+        sections = [SectionDirective(0, 7, level="p", dynamic_curve="steady")]
+        res = humanize_notes(
+            notes, HumanizeOptions(texture_mode="solo", human_jitter=0.0, bass_boost=30.0, sections=sections)
+        )
+        for note, velocity in zip(notes, res.velocities):
+            if note.track == 1:
+                around = [
+                    v
+                    for n, v in zip(notes, res.velocities)
+                    if n.track == 0 and abs(n.start_beat - note.start_beat) <= 1.0
+                ]
+                self.assertGreater(sum(around) / len(around) - velocity, 10.0)
 
 
 class TestAiDirector(unittest.TestCase):

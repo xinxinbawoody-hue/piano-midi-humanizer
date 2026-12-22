@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .expression import shape_expression
 from .midi_io import NoteEvent
 from .presets import PopPreset, get_preset
 
@@ -23,6 +24,7 @@ class SectionDirective:
     dynamic_curve: str = "arch"  # arch | crescendo | decrescendo | steady | climax
     intensity: float = 1.0
     notes: str = ""
+    level: str = "auto"  # auto | pp | p | mf | f | ff
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
@@ -49,6 +51,8 @@ class HumanizeOptions:
     seed: int = 42
     texture_mode: str = "auto"  # "auto" | "solo" | "accomp" | "balanced"
     expressiveness: float = 1.0  # 0.5 .. 2.0 macro & micro dynamic contrast multiplier
+    figure_depth: float = 1.5  # accent / swell depth inside short figures
+    section_contrast: float = 1.0  # loudness distance between sections
     sections: List[SectionDirective] = field(default_factory=list)
 
     def resolved(self) -> PopPreset:
@@ -782,20 +786,29 @@ def humanize_notes(
                         if raw_velocities[i] > max_inner:
                             raw_velocities[i] = max_inner - (raw_velocities[i] - max_inner) * 0.25
 
-    # 7. Preserve relative original expressive contour when original_blend > 0, plus micro-jitter
+    # 7. Shape short figures, section loudness and hand balance over time
     blend = max(0.0, min(1.0, params.original_blend))
-    orig_arr_pre = np.array([n.velocity for n in notes], dtype=np.float64)
-    orig_mean = float(np.mean(orig_arr_pre))
-    orig_std = float(np.std(orig_arr_pre))
+    solo = effective_texture == "solo"
+    raw_velocities, section_levels = shape_expression(
+        notes,
+        raw_velocities,
+        roles,
+        opts.sections,
+        center=float(params.base_velocity) - 6.0,
+        figure_depth=max(0.0, min(3.0, float(opts.figure_depth))) * expressiveness,
+        section_contrast=max(0.0, min(2.0, float(opts.section_contrast))) * expressiveness,
+        original_weight=min(2.0, 6.0 * blend),
+        breath=4.5 * params.phrase_depth / 14.0,
+        role_scale=0.65 if solo else 1.0,
+        solo=solo,
+    )
+
+    # 8. Add small human variation and keep the result inside the allowed range
     final_velocities: List[int] = []
     details: List[NoteHumanizeDetail] = []
 
     for i, note in enumerate(notes):
-        if orig_std >= 5.0:
-            # Input MIDI already has expression: preserve its relative rise/fall around our sculpted curve
-            target = raw_velocities[i] + blend * (float(note.velocity) - orig_mean) * 1.15
-        else:
-            target = (1.0 - blend) * raw_velocities[i] + blend * float(note.velocity)
+        target = raw_velocities[i]
         jitter_scale = params.human_jitter * (0.55 if roles[i] == "melody" else 1.05)
         jitter = float(rng.normal(0.0, max(0.0, jitter_scale)))
         clamped = _soft_clamp(target + jitter, params.min_velocity, params.max_velocity)
@@ -837,7 +850,8 @@ def humanize_notes(
         "texture_mode": req_texture,
         "effective_texture": effective_texture,
         "expressiveness": expressiveness,
-        "engine_version": 3,
+        "section_levels": section_levels,
+        "engine_version": 4,
     }
 
     return HumanizeResult(
