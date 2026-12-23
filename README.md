@@ -37,14 +37,21 @@
 
 ## 快速开始
 
-### 方式一：下载 Windows 免安装版（推荐，不需要安装 Python）
+### 方式一：下载免安装版（推荐，不需要安装 Python）
+**Windows 版：**
 1. 在[下载页面](https://github.com/xinxinbawoody-hue/piano-midi-humanizer/releases/latest)的 Assets 里点 **`PianoMidiHumanizer.zip`** 下载。不需要安装 Python，只支持 64 位 Windows 10 / 11。
 2. 右键压缩包 →「全部解压缩」。一定要先解压，不能在压缩包里直接打开。
 3. 双击解压出来的 **`start.bat`**，等几秒，浏览器会自动打开软件页面。
 4. 如果弹出「The publisher could not be verified / 无法验证发布者」，点「Run / 运行」。这是因为 `start.bat` 没有数字签名。如果杀毒软件提示发现病毒或威胁，请不要继续，并告诉作者。
 5. 使用期间不要关闭黑色窗口，关掉它就会退出软件。
 
-不加载音源也能用，默认是内置的简单音色。想听真钢琴音色，可以下载免费的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)（作者 Alexander Holm，CC BY 3.0），用 [7-Zip](https://www.7-zip.org/) 解压出 `.sf2` 文件，在「钢琴音源」里填入它的完整路径，再点「加载」。
+**Mac 版（正在准备，下载页上还没有）：**
+1. 在同一个下载页面的 Assets 里点 **`PianoMidiHumanizer-Mac.zip`** 下载。不需要安装 Python，只支持 M 系列芯片的 Mac（左上角苹果菜单 →「关于本机」里，芯片写着 Apple M1、M2 等）。
+2. 双击解压，把 `PianoMidiHumanizer` 拖到「应用程序」文件夹，再双击打开。
+3. 第一次会提示无法验证，点「完成」，然后打开「系统设置 → 隐私与安全性」，往下找到「仍要打开」并点击，再次弹出提示时点「打开」。这是因为软件没有经过苹果的付费认证。如果提示的是「包含恶意软件」，请不要继续，并告诉作者。
+4. 浏览器会自动打开软件页面。使用期间不要关闭写着「软件正在运行」的小窗口，关掉它就会退出软件。
+
+不加载音源也能用，默认是内置的简单音色。想听真钢琴音色，可以下载免费的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)（作者 Alexander Holm，CC BY 3.0），解压（Windows 可以用 [7-Zip](https://www.7-zip.org/)，Mac 双击即可）出 `.sf2` 文件，在「钢琴音源」里填入它的完整路径，再点「加载」。
 
 ### 方式二：用源码双击启动
 需要先安装 Python 和依赖。直接双击项目目录里的 **`start.bat`**，会自动启动本地服务并在浏览器打开：
@@ -80,9 +87,9 @@ piano-midi-humanizer/
 ├── app.py                  # 本地 Web 服务入口 (http://127.0.0.1:8765)
 ├── cli.py                  # 命令行批量处理工具
 ├── start.bat               # Windows 一键启动脚本
-├── .github/workflows/      # 自动测试并打包 Windows 免安装版
+├── .github/workflows/      # 自动测试并打包 Windows 和 Mac 版
 ├── requirements.txt        # Python 依赖清单
-├── packaging/              # Windows 免安装版的打包脚本
+├── packaging/              # 免安装版的打包脚本
 ├── humanizer/
 │   ├── midi_io.py          # MIDI 解析、节拍/时间映射与无损写回
 │   ├── presets.py          # 4 套流行钢琴风格预设
