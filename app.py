@@ -1,4 +1,8 @@
-"""Local web server for Pop Piano MIDI Humanizer."""
+"""Local web server for Pop Piano MIDI Humanizer.
+
+Copyright (C) 2026 Woody (xinxinbawoody-hue)
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
 
 from __future__ import annotations
 

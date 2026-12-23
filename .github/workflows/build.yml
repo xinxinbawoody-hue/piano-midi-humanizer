@@ -83,8 +83,8 @@ jobs:
         run: >
           pyinstaller --windowed --noconfirm --name PianoMidiHumanizer
           --osx-bundle-identifier io.github.xinxinbawoody-hue.piano-midi-humanizer
-          --paths . --add-data "static:static"
-          --copy-metadata mido --copy-metadata numpy --copy-metadata requests
+          --paths . --add-data "static:static" --add-data "LICENSE:."
+          --recursive-copy-metadata mido --copy-metadata numpy --recursive-copy-metadata requests
           packaging/mac_app.py
       - name: Pack, unpack and check the app
         run: |

@@ -107,3 +107,17 @@ piano-midi-humanizer/
 └── tests/
     └── test_humanizer.py   # 自动化测试套件
 ```
+
+---
+
+## 许可证
+
+Copyright (C) 2026 Woody (xinxinbawoody-hue)
+
+本软件是自由软件，按 [GNU 通用公共许可证第 3 版](LICENSE)或（由你选择）更新的版本（GPL-3.0-or-later）发布，不提供任何担保。你可以使用、修改和再发布它；发布修改版时，必须同样按 GPL 公开源代码，并保留版权声明。
+
+以下内容不归这个许可证管：
+
+- **你的 MIDI 作品**：用本软件处理或导出的文件，版权仍然属于原来的作者。
+- **音源**：`.sf2` 音源不包含在本软件里，使用时请遵守各音源自己的许可证。
+- **第三方组件**：mido（MIT）、NumPy（BSD-3-Clause 等）、Requests（Apache-2.0）和它们的依赖，以及安装包里自带的 Python（PSF License），各自按原来的许可证发布。

@@ -42,6 +42,7 @@ def main() -> None:
     )
     shutil.rmtree(app_dir / "lib" / "bin", ignore_errors=True)
     shutil.copy(ROOT / "packaging" / "start.bat", OUT)
+    shutil.copy(ROOT / "LICENSE", OUT / "LICENSE.txt")
     print("Built", OUT)
 
 
