@@ -1,0 +1,53 @@
+name: Defender scan
+on:
+  push:
+    branches: [claude/defender-scan]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build variants
+        shell: bash
+        run: |
+          mkdir -p scan/released scan/onedir scan/ownboot_onefile scan/ownboot_onedir
+          gh release download v1.0.0 -D scan/released
+          pip install -r requirements.txt pyinstaller
+          args="--console --noconfirm --name PianoMidiHumanizer --add-data static;static --copy-metadata mido --copy-metadata numpy --copy-metadata requests"
+          pyinstaller --onedir $args --distpath scan/onedir app.py
+          pip uninstall -y pyinstaller
+          PYINSTALLER_COMPILE_BOOTLOADER=1 pip install --no-cache-dir --no-binary pyinstaller pyinstaller
+          pyinstaller --clean --onefile $args --distpath scan/ownboot_onefile app.py
+          pyinstaller --clean --onedir $args --distpath scan/ownboot_onedir app.py
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          function Note($t) { "::notice::" + (($t | Out-String).Trim() -replace '%','%25' -replace "`r",'' -replace "`n",'%0A') }
+          Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue
+          Start-Service WinDefend -ErrorAction SilentlyContinue
+          Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent NeverSend -CloudBlockLevel High -ErrorAction SilentlyContinue
+          Get-MpPreference | ForEach-Object { $_.ExclusionPath } | Where-Object { $_ } | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          $u = & $mp -SignatureUpdate 2>&1 | Out-String
+          Note ("update: " + $u)
+          Note (Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List | Out-String)
+          Note ("cloud: " + (& $mp -ValidateMapsConnection 2>&1 | Out-String))
+          # Standard harmless antivirus test file, to prove that the scanner really works here
+          New-Item -ItemType Directory scan/control | Out-Null
+          $e = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' + 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+          [IO.File]::WriteAllText("$PWD\scan\control\eicar.com", $e)
+          foreach ($d in 'control','released','onedir','ownboot_onefile','ownboot_onedir') {
+            $o = & $mp -Scan -ScanType 3 -File "$PWD\scan\$d" -DisableRemediation 2>&1 | Out-String
+            Note ("scan $d exit=$LASTEXITCODE`n" + $o)
+          }
+          exit 0
