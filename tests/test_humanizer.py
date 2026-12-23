@@ -20,7 +20,7 @@ import mido
 import numpy as np
 import requests
 
-from app import create_server
+from app import create_server, create_server_on_free_port, is_same_app_running
 from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
 from humanizer.engine import HumanizeOptions, humanize_notes
 from humanizer.midi_io import (
@@ -913,6 +913,22 @@ class TestAutoPedalAndSf2(unittest.TestCase):
 
 
 class TestWebServerAndCli(unittest.TestCase):
+    def test_running_app_is_detected_and_busy_port_is_skipped(self) -> None:
+        first = create_server("127.0.0.1", 0)
+        port = first.server_address[1]
+        self.assertFalse(is_same_app_running("127.0.0.1", 1))
+        threading.Thread(target=first.serve_forever, daemon=True).start()
+        try:
+            self.assertTrue(is_same_app_running("127.0.0.1", port))
+            second = create_server_on_free_port("127.0.0.1", port)
+            try:
+                self.assertNotEqual(second.server_address[1], port)
+            finally:
+                second.server_close()
+        finally:
+            first.shutdown()
+            first.server_close()
+
     def test_http_endpoints_end_to_end(self) -> None:
         server = create_server("127.0.0.1", 0)
         port = server.server_address[1]

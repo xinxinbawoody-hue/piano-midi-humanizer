@@ -7,6 +7,9 @@ import base64
 import hashlib
 import json
 import mimetypes
+import os
+import socket
+import sys
 import threading
 import webbrowser
 from collections import OrderedDict
@@ -15,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
+from urllib.request import ProxyHandler, build_opener
 
 from humanizer.ai_director import AiConfig, analyze_sections_locally, analyze_sections_with_ai
 from humanizer.engine import HumanizeOptions, SectionDirective, humanize_notes
@@ -30,7 +34,10 @@ from humanizer.presets import list_presets
 from humanizer.sample_midi import create_sample_pop_piano_midi
 from humanizer.sf2_renderer import DEFAULT_SF2_PATH, get_soundfont, render_midi_with_sf2
 
-ROOT_DIR = Path(__file__).resolve().parent
+APP_ID = "piano-midi-humanizer"
+APP_VERSION = "1.0.0"
+# 打包成 exe 后，PyInstaller 会把网页文件解压到 sys._MEIPASS
+ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 STATIC_DIR = ROOT_DIR / "static"
 MAX_BODY_BYTES = 12 * 1024 * 1024  # 12 MB
 _WAV_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
@@ -300,12 +307,15 @@ class HumanizerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "非法路径"})
             return
         if path == "/api/health":
-            self._send_json(HTTPStatus.OK, {"status": "ok"})
+            self._send_json(HTTPStatus.OK, {"status": "ok", "app": APP_ID, "version": APP_VERSION})
             return
         if path == "/api/presets":
             self._send_json(HTTPStatus.OK, {"presets": list_presets()})
             return
         if path == "/api/sf2/status":
+            if not Path(DEFAULT_SF2_PATH).is_file():
+                self._send_json(HTTPStatus.OK, {"available": False, "default_path": ""})
+                return
             try:
                 sf = get_soundfont(DEFAULT_SF2_PATH)
                 self._send_json(
@@ -403,24 +413,65 @@ class HumanizerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"处理 MIDI 时出错：{exc}"})
 
 
+class HumanizerServer(ThreadingHTTPServer):
+    # Windows 上 SO_REUSEADDR 会让两个程序同时占用同一端口，所以只在其他系统开启
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+
 def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     """Create configured ThreadingHTTPServer instance."""
-    return ThreadingHTTPServer((host, port), HumanizerRequestHandler)
+    return HumanizerServer((host, port), HumanizerRequestHandler)
+
+
+def is_same_app_running(host: str, port: int) -> bool:
+    """Return True when this version of the app already answers on the port."""
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            pass
+        # 本机地址不走系统代理
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://{host}:{port}/api/health", timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data.get("app") == APP_ID and data.get("version") == APP_VERSION
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def create_server_on_free_port(host: str, port: int, attempts: int = 20) -> ThreadingHTTPServer:
+    """Bind the requested port, or the next free one when another program uses it."""
+    for candidate in range(port, port + attempts):
+        try:
+            return create_server(host, candidate)
+        except OSError:
+            continue
+    raise SystemExit(f"端口 {port} 到 {port + attempts - 1} 都被占用，请关闭其他程序后重试。")
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="流行钢琴 MIDI 力度拟人化工作台")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址 (默认 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="监听端口 (默认 8765)")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     args = parser.parse_args()
 
-    server = create_server(args.host, args.port)
-    url = f"http://{args.host}:{args.port}"
+    if is_same_app_running(args.host, args.port):
+        url = f"http://{args.host}:{args.port}"
+        print(f"软件已经在运行，直接打开网页: {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+
+    server = create_server_on_free_port(args.host, args.port)
+    url = f"http://{args.host}:{server.server_address[1]}"
     print("=" * 56)
     print("  流行钢琴 MIDI 力度拟人化工作台已启动")
     print(f"  访问地址: {url}")
-    print("  按 Ctrl+C 可随时停止服务")
+    print("  使用期间请不要关闭这个窗口，关闭窗口就会退出软件")
     print("=" * 56)
 
     if not args.no_browser:

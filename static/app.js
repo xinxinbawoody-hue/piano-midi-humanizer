@@ -199,7 +199,6 @@
   function updateEngineTabs() {
     els.btnEngineSf2.classList.toggle("active", state.audioEngine === "sf2");
     els.btnEngineSynth.classList.toggle("active", state.audioEngine === "synth");
-    els.sf2Panel.classList.toggle("hidden", state.audioEngine !== "sf2");
   }
 
   function updateSliderLabels() {
@@ -574,7 +573,7 @@
       renderPresets();
       applyServerResult(data, false);
       showBanner(
-        "已载入《流行抒情钢琴示例》（原版全音符机械力度 90 且无踏板）。用 D274 音源先点「试听原版对比」，再点「试听拟人化版」感受力度+自动踏板差异！",
+        "已载入《流行抒情钢琴示例》（原版全音符机械力度 90 且无踏板）。先点「试听原版对比」，再点「试听拟人化版」感受力度+自动踏板差异！",
         "info"
       );
     } catch (err) {
@@ -1812,7 +1811,7 @@
       try {
         if (!state.sf2Buffers[mode]) {
           targetBtn.disabled = true;
-          targetBtn.textContent = "⏳ D274 渲染中...";
+          targetBtn.textContent = "⏳ 真钢琴渲染中...";
         }
         const buf = await renderSf2Buffer(mode);
         state.playMode = mode;
@@ -1876,14 +1875,15 @@
       els.sf2Badge.style.color = "#94a3b8";
       els.sf2StatusText.textContent = data.error
         ? `未加载 SF2（${data.error}），当前将使用内置轻量合成试听。`
-        : "未找到默认 SF2 音源，当前使用内置轻量合成试听。";
+        : "还没有加载音源，当前使用内置轻量合成试听。想要真钢琴音色，请填入 .sf2 文件的完整路径再点「加载」。";
     }
     clearRenderCache();
     updateEngineTabs();
   }
 
   async function inspectCustomSf2() {
-    const pathVal = els.sf2PathInput.value.trim();
+    // Windows「复制文件地址」会在路径两端带上英文引号
+    const pathVal = els.sf2PathInput.value.trim().replace(/^"+|"+$/g, "").trim();
     if (!pathVal) return;
     els.btnLoadSf2.disabled = true;
     els.btnLoadSf2.textContent = "加载中...";
@@ -2270,10 +2270,14 @@
 
   els.btnEngineSf2.addEventListener("click", () => {
     stopPlayback();
-    state.audioEngine = "sf2";
-    updateEngineTabs();
-    if (!state.sf2Available && els.sf2PathInput.value.trim()) {
+    if (state.sf2Available) {
+      state.audioEngine = "sf2";
+      updateEngineTabs();
+    } else if (els.sf2PathInput.value.trim()) {
       inspectCustomSf2();
+    } else {
+      showBanner("请先在下方填入你电脑上 .sf2 音源文件的完整路径，再点「加载」。", "info");
+      els.sf2PathInput.focus();
     }
   });
 

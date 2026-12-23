@@ -1,0 +1,48 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Run tests
+        run: python -m unittest tests.test_humanizer
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --console --noconfirm --name PianoMidiHumanizer
+          --add-data "static;static"
+          --copy-metadata mido --copy-metadata numpy --copy-metadata requests
+          app.py
+      - name: Start the exe and check it
+        run: python .github/smoke_test.py dist/PianoMidiHumanizer.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PianoMidiHumanizer
+          path: dist/PianoMidiHumanizer.exe
+      # 只有 app.py 里的 APP_VERSION 改成新版本号时，才会发布新的下载
+      - name: Publish release for a new version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(python -c 'import app; print(app.APP_VERSION)')"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already published"
+          else
+            gh release create "$tag" dist/PianoMidiHumanizer.exe --target "$GITHUB_SHA" \
+              --title "流行钢琴 MIDI 力度拟人化工作台 $tag" --notes-file .github/release-notes.md
+          fi

@@ -37,11 +37,19 @@
 
 ## 快速开始
 
-### 方式一：双击一键启动（推荐新手）
-直接双击项目目录里的 **`start.bat`**，会自动启动本地服务并在浏览器打开：
+### 方式一：下载 exe（推荐，不需要安装 Python）
+1. 打开 [下载页面](https://github.com/xinxinbawoody-hue/piano-midi-humanizer/releases/latest)，在 Assets 里点 **`PianoMidiHumanizer.exe`**。只支持 64 位 Windows 10 / 11。
+2. 双击运行，第一次启动要等几秒，然后浏览器会自动打开软件页面。
+3. 如果 Windows 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。这是因为程序没有购买数字签名。
+4. 使用期间不要关闭黑色窗口，关掉它就会退出软件。
+
+不加载音源也能用，默认是内置的简单音色。想听真钢琴音色，可以下载免费的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)（作者 Alexander Holm，CC BY 3.0），用 [7-Zip](https://www.7-zip.org/) 解压出 `.sf2` 文件，在「钢琴音源」里填入它的完整路径，再点「加载」。
+
+### 方式二：用源码双击启动
+需要先安装 Python 和依赖。直接双击项目目录里的 **`start.bat`**，会自动启动本地服务并在浏览器打开：
 `http://127.0.0.1:8765`
 
-### 方式二：终端启动 Web 工作台
+### 方式三：终端启动 Web 工作台
 ```bash
 python app.py
 ```
@@ -71,6 +79,7 @@ piano-midi-humanizer/
 ├── app.py                  # 本地 Web 服务入口 (http://127.0.0.1:8765)
 ├── cli.py                  # 命令行批量处理工具
 ├── start.bat               # Windows 一键启动脚本
+├── .github/workflows/      # 自动测试并打包 Windows exe
 ├── requirements.txt        # Python 依赖清单
 ├── humanizer/
 │   ├── midi_io.py          # MIDI 解析、节拍/时间映射与无损写回

@@ -19,3 +19,7 @@ Thumbs.db
 *.log
 .idea/
 .vscode/
+
+build/
+dist/
+*.spec
