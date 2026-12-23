@@ -37,10 +37,10 @@
 
 ## 快速开始
 
-### 方式一：下载 exe（推荐，不需要安装 Python）
-1. 打开 [下载页面](https://github.com/xinxinbawoody-hue/piano-midi-humanizer/releases/latest)，在 Assets 里点 **`PianoMidiHumanizer.exe`**。只支持 64 位 Windows 10 / 11。
-2. 双击运行，第一次启动要等几秒，然后浏览器会自动打开软件页面。
-3. 如果 Windows 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。这是因为程序没有购买数字签名。
+### 方式一：下载 Windows 免安装版（推荐，不需要安装 Python）
+1. 在[下载页面](https://github.com/xinxinbawoody-hue/piano-midi-humanizer/releases/latest)的 Assets 里点 **`PianoMidiHumanizer.zip`** 下载。不需要安装 Python，只支持 64 位 Windows 10 / 11。
+2. 右键压缩包 →「全部解压缩」。一定要先解压，不能在压缩包里直接打开。
+3. 双击解压出来的 **`start.bat`**，等几秒，浏览器会自动打开软件页面。
 4. 使用期间不要关闭黑色窗口，关掉它就会退出软件。
 
 不加载音源也能用，默认是内置的简单音色。想听真钢琴音色，可以下载免费的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)（作者 Alexander Holm，CC BY 3.0），用 [7-Zip](https://www.7-zip.org/) 解压出 `.sf2` 文件，在「钢琴音源」里填入它的完整路径，再点「加载」。
@@ -79,8 +79,9 @@ piano-midi-humanizer/
 ├── app.py                  # 本地 Web 服务入口 (http://127.0.0.1:8765)
 ├── cli.py                  # 命令行批量处理工具
 ├── start.bat               # Windows 一键启动脚本
-├── .github/workflows/      # 自动测试并打包 Windows exe
+├── .github/workflows/      # 自动测试并打包 Windows 免安装版
 ├── requirements.txt        # Python 依赖清单
+├── packaging/              # Windows 免安装版的打包脚本
 ├── humanizer/
 │   ├── midi_io.py          # MIDI 解析、节拍/时间映射与无损写回
 │   ├── presets.py          # 4 套流行钢琴风格预设

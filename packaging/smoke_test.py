@@ -1,18 +1,20 @@
-"""Start the packaged exe and check that it really works, without Python source files."""
+"""Start the packaged app through its start.bat and check that it really works."""
 
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import requests
 
 PORT = 8790
 BASE = f"http://127.0.0.1:{PORT}"
+COMMAND = [str(Path(sys.argv[1]).resolve()), "--no-browser", "--port", str(PORT)]
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workdir:
     proc = subprocess.Popen(
-        [sys.argv[1], "--no-browser", "--port", str(PORT)], cwd=workdir
+        COMMAND, cwd=workdir, stdin=subprocess.DEVNULL
     )
     try:
         for _ in range(60):
@@ -21,10 +23,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workdir:
                 break
             except requests.RequestException:
                 if proc.poll() is not None:
-                    raise SystemExit(f"exe exited early with code {proc.returncode}")
+                    raise SystemExit(f"app exited early with code {proc.returncode}")
                 time.sleep(1)
         else:
-            raise SystemExit("exe did not answer within 60 seconds")
+            raise SystemExit("app did not answer within 60 seconds")
         assert health["app"] == "piano-midi-humanizer", health
 
         for path in ("/", "/app.js", "/styles.css"):
@@ -47,13 +49,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workdir:
         assert len(velocities) > 5, velocities
 
         second = subprocess.run(
-            [sys.argv[1], "--no-browser", "--port", str(PORT)], cwd=workdir, timeout=60
+            COMMAND, cwd=workdir, stdin=subprocess.DEVNULL, timeout=60
         )
         assert second.returncode == 0, "second launch should notice the running app"
-        print("Packaged exe works:", health)
+        print("Packaged app works:", health)
     finally:
         if sys.platform == "win32":
-            # A one-file exe runs as a parent and a child process; end both
+            # start.bat runs Python as a child process; end both
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False)
         else:
             proc.terminate()

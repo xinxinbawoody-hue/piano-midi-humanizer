@@ -1,4 +1,4 @@
-name: Build Windows exe
+name: Build Windows package
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -17,32 +17,35 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
-      - run: pip install -r requirements.txt pyinstaller
+          python-version: "3.14"
+      - run: pip install -r requirements.txt
       - name: Run tests
         run: python -m unittest tests.test_humanizer
-      - name: Build exe
-        run: >
-          pyinstaller --onefile --console --noconfirm --name PianoMidiHumanizer
-          --add-data "static;static"
-          --copy-metadata mido --copy-metadata numpy --copy-metadata requests
-          app.py
-      - name: Start the exe and check it
-        run: python .github/smoke_test.py dist/PianoMidiHumanizer.exe
+      - name: Build package
+        run: python packaging/build_portable.py
+      - name: Check that python.exe is the official signed one
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature dist/PianoMidiHumanizer/python/python.exe
+          "::notice::python.exe signature: $($s.Status) $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Python Software Foundation') { exit 1 }
+      - name: Start the package and check it
+        run: python packaging/smoke_test.py dist/PianoMidiHumanizer/start.bat
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue
+          Start-Service WinDefend -ErrorAction SilentlyContinue
+          Get-MpPreference | ForEach-Object { $_.ExclusionPath } | Where-Object { $_ } | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          & $mp -SignatureUpdate
+          $o = & $mp -Scan -ScanType 3 -File "$PWD\dist" -DisableRemediation | Out-String
+          $code = $LASTEXITCODE
+          $o
+          "::notice::Defender scan exit code $code (0 = no threats)"
+          exit $code
       - uses: actions/upload-artifact@v7
         with:
           name: PianoMidiHumanizer
-          path: dist/PianoMidiHumanizer.exe
-      # 只有 app.py 里的 APP_VERSION 改成新版本号时，才会发布新的下载
-      - name: Publish release for a new version
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$(python -c 'import app; print(app.APP_VERSION)')"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag is already published"
-          else
-            gh release create "$tag" dist/PianoMidiHumanizer.exe --target "$GITHUB_SHA" \
-              --title "流行钢琴 MIDI 力度拟人化工作台 $tag" --notes-file .github/release-notes.md
-          fi
+          path: dist

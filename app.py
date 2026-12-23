@@ -35,9 +35,8 @@ from humanizer.sample_midi import create_sample_pop_piano_midi
 from humanizer.sf2_renderer import DEFAULT_SF2_PATH, get_soundfont, render_midi_with_sf2
 
 APP_ID = "piano-midi-humanizer"
-APP_VERSION = "1.0.0"
-# 打包成 exe 后，PyInstaller 会把网页文件解压到 sys._MEIPASS
-ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+APP_VERSION = "1.0.1"
+ROOT_DIR = Path(__file__).resolve().parent
 STATIC_DIR = ROOT_DIR / "static"
 MAX_BODY_BYTES = 12 * 1024 * 1024  # 12 MB
 _WAV_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
