@@ -102,11 +102,11 @@ jobs:
       - name: Open the app the way a user does
         run: |
           open dist/unpacked/PianoMidiHumanizer.app
-          for i in $(seq 30); do curl -sf http://127.0.0.1:8765/api/health && break; sleep 1; done
-          curl -sf http://127.0.0.1:8765/api/health
+          for i in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:8765/api/health && break; sleep 1; done
+          curl -sf -o /dev/null http://127.0.0.1:8765/api/health
           osascript -e 'quit app "PianoMidiHumanizer"' || true
           sleep 3
-          if curl -sf http://127.0.0.1:8765/api/health; then echo "::warning::Quit did not stop the app"; else echo "::notice::Quit stops the app"; fi
+          if curl -sf -o /dev/null http://127.0.0.1:8765/api/health; then echo "::warning::Quit did not stop the app"; else echo "::notice::Quit stops the app"; fi
       - uses: actions/upload-artifact@v7
         with:
           path: dist/${{ matrix.zip }}
