@@ -1,4 +1,4 @@
-name: Build Windows package
+name: Build packages
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
@@ -49,3 +49,54 @@ jobs:
         with:
           name: PianoMidiHumanizer
           path: dist
+
+  mac:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        # The numpy build for macOS 11 also runs on older Macs than this machine
+        run: |
+          pip download numpy --no-deps --only-binary=:all: --platform macosx_11_0_arm64 -d wheels
+          pip install wheels/*.whl
+          pip install -r requirements.txt pyinstaller playwright
+          playwright install webkit
+      - name: Run tests
+        run: python -m unittest tests.test_humanizer
+      - name: Build app
+        run: >
+          pyinstaller --windowed --noconfirm --name PianoMidiHumanizer
+          --osx-bundle-identifier io.github.xinxinbawoody-hue.piano-midi-humanizer
+          --paths . --add-data "static:static"
+          --copy-metadata mido --copy-metadata numpy --copy-metadata requests
+          packaging/mac_app.py
+      - name: Pack, unpack and check the app
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent PianoMidiHumanizer.app PianoMidiHumanizer-Mac.zip
+          mkdir unpacked
+          ditto -x -k PianoMidiHumanizer-Mac.zip unpacked
+          codesign --verify --deep --strict unpacked/PianoMidiHumanizer.app
+          min=$(find unpacked -type f \( -name '*.dylib' -o -name '*.so' -o -path '*/MacOS/*' -o -name Python \) -exec otool -l {} + | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2;b=0}' | sort -V | tail -1)
+          echo "::notice::$(lipo -archs unpacked/PianoMidiHumanizer.app/Contents/MacOS/PianoMidiHumanizer), needs macOS $min or later, $(du -h PianoMidiHumanizer-Mac.zip | cut -f1)"
+      - name: Start the app and check it
+        run: python packaging/smoke_test.py dist/unpacked/PianoMidiHumanizer.app/Contents/MacOS/PianoMidiHumanizer
+      - name: Load and play the sample in Safari's engine
+        run: python packaging/browser_test.py dist/unpacked/PianoMidiHumanizer.app/Contents/MacOS/PianoMidiHumanizer
+      - name: Open the app the way a user does
+        run: |
+          open dist/unpacked/PianoMidiHumanizer.app
+          for i in $(seq 30); do curl -sf http://127.0.0.1:8765/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8765/api/health
+          osascript -e 'quit app "PianoMidiHumanizer"' || true
+          sleep 3
+          if curl -sf http://127.0.0.1:8765/api/health; then echo "::warning::Quit did not stop the app"; else echo "::notice::Quit stops the app"; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/PianoMidiHumanizer-Mac.zip
+          archive: false
