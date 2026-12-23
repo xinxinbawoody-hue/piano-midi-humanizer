@@ -114,7 +114,13 @@ piano-midi-humanizer/
 
 Copyright (C) 2026 Woody (xinxinbawoody-hue)
 
-本软件是自由软件，按 [GNU 通用公共许可证第 3 版](LICENSE)或（由你选择）更新的版本（GPL-3.0-or-later）发布，不提供任何担保。你可以使用、修改和再发布它；发布修改版时，必须同样按 GPL 公开源代码，并保留版权声明。
+本软件按 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：**可以免费使用、修改和分享，但不能用于商业目的**。
+
+- 转发本软件或你的修改版时，要附上许可证和里面的版权声明（`Required Notice` 那一行）。
+- 想用于商业目的，请先联系作者取得许可。
+- 软件按现状提供，不提供任何担保。
+
+以上是方便阅读的说明，以 [LICENSE](LICENSE) 里的英文原文为准。提交 `9afcbe0` 曾按 GPL-3.0-or-later 公开，那个版本仍然可以按 GPL 使用；之后的版本按现在的许可证。
 
 以下内容不归这个许可证管：
 
